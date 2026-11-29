@@ -300,7 +300,37 @@ length, not half of the reference.
 - Complexity: per class and clip, $U$ distinct thresholds are scanned over $T$
   frames and $R$ references, i.e. $O(UT + UTR)$ per class and clip, with
   $U \le T$. This is a straightforward formulation. The reference implementation
-  uses an incremental method; relative performance has not been benchmarked.
+  uses an incremental method.
+
+### Measured speed and memory
+
+Measured on 28 November 2026 with `sedmetrics` 0.1.1, before references were
+merged, against `sed_scores_eval` 0.0.4 with `num_jobs=1`, on an Apple M5 with
+16 GB of memory.
+
+The class-count test uses random scores on 100 clips of 250 frames with two
+reference events per clip. Each cell is one run in a fresh process, and memory is
+the peak for that whole process.
+
+| Classes | Profile | SEDMetrics time | `sed_scores_eval` time | SEDMetrics peak memory | `sed_scores_eval` peak memory |
+| --- | --- | --- | --- | --- | --- |
+| 10 | PSDS1 | 0.14 s | 0.12 s | 91 MiB | 190 MiB |
+| 25 | PSDS1 | 0.41 s | 0.21 s | 268 MiB | 227 MiB |
+| 50 | PSDS1 | 0.88 s | 0.38 s | 906 MiB | 278 MiB |
+| 100 | PSDS1 | 2.37 s | 0.71 s | 2222 MiB | 389 MiB |
+| 10 | PSDS2 | 0.27 s | 0.41 s | 93 MiB | 216 MiB |
+| 25 | PSDS2 | 0.80 s | 1.29 s | 269 MiB | 397 MiB |
+| 50 | PSDS2 | 2.43 s | 3.51 s | 915 MiB | 996 MiB |
+| 100 | PSDS2 | 9.24 s | 11.30 s | 2234 MiB | 2199 MiB |
+
+SEDMetrics memory grows quickly with the class count. It keeps one cross-trigger
+count per other class at every stored operating-point change, including under
+PSDS1, where that term is off. Check the available memory before running PSDS on
+many classes.
+
+On 2,000 clips of 10 s with 10 classes (URBAN-SED test annotations and synthetic
+scores), the median time over six synthetic detector variants was 2.7 s for both
+tools under PSDS1, and 4.1 s against 11.2 s under PSDS2.
 
 ## Limitations
 

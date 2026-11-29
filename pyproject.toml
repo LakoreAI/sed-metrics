@@ -4,8 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "sedmetrics"
-# Platforms with tested wheels: macOS arm64 and Linux x86_64. Others are
-# best effort; see "Supported platforms" in README.md.
+# PyPI has a macOS arm64 wheel and the source distribution. CI also builds and
+# tests Linux x86_64 and Windows x86_64; see "Supported platforms" in README.md.
 description = "Evaluation metrics for Sound Event Detection"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -19,7 +19,9 @@ core never depends on pandas, pyarrow or a file layout.
 import sedmetrics as sm
 
 dataset = sm.adapters.load_urban_sed("data/raw/URBAN-SED_v2.0.0.tar.gz", split="test")
-result = dataset.event_f1(predictions)          # predictions may use names or ids
+# One (recording, class, onset, offset) tuple per detection, by name or id.
+predictions = [("soundscape_test_bimodal0", "siren", 1.05, 2.45)]
+result = dataset.event_f1(predictions)
 print(result.f1, result.n_correct, result.n_insertions, result.n_deletions)
 ```
 
@@ -28,13 +30,12 @@ durations, so events outside their recording are rejected rather than clipped.
 
 ## Names, reports and the command line
 
-Predictions can use the dataset's class and recording names:
+Predictions can use the dataset's class and recording names. Continuing from the
+example above:
 
 ```python
-result = dataset.event_f1(
-    [("soundscape_test_1", "siren", 1.05, 2.45)],
-    average="macro",
-)
+print(dataset.recording_names[0])  # the name of recording id 0
+print(dataset.event_f1(predictions, average="macro").f1)
 print(dataset.segment_f1(predictions, segment_length=1.0).error_rate)
 ```
 
@@ -49,7 +50,8 @@ The same report is available from the command line, with predictions in a TSV or
 CSV table:
 
 ```bash
-sedmetrics evaluate --dataset urban-sed --root data/raw --predictions preds.tsv --out results/run.json
+sedmetrics evaluate --dataset urban-sed --root data/raw/URBAN-SED_v2.0.0.tar.gz \
+    --predictions preds.tsv --out results/run.json
 ```
 
 The command covers event and segment metrics. PSDS needs score tracks and is

@@ -35,11 +35,11 @@ To point the suite at local dataset samples and use a separate oracle
 environment:
 
 ```bash
+maturin build --release -o dist
 uv venv --python 3.12 .venv-oracle
 uv pip install --python .venv-oracle/bin/python pytest pyarrow "sedmetrics[parity]" \
     --find-links dist
-maturin build --release -o dist && uv pip install --python .venv-oracle/bin/python \
-    --force-reinstall dist/*.whl
+uv pip install --python .venv-oracle/bin/python --force-reinstall dist/*.whl
 SEDMETRICS_RAW_DATA=/path/to/data/raw .venv-oracle/bin/python -m pytest tests/parity
 ```
 

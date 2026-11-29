@@ -106,6 +106,8 @@ does no file input or output and does not depend on Python.
 You need Rust 1.85 or newer and Python 3.10 or newer.
 
 ```bash
+git clone https://github.com/LakoreAI/sed-metrics.git
+cd sed-metrics
 python -m venv .venv && source .venv/bin/activate
 pip install maturin
 maturin develop --release
@@ -115,15 +117,17 @@ A source distribution from PyPI also needs a Rust compiler.
 
 ## Supported platforms
 
-| Tier | Platforms | Status |
-| --- | --- | --- |
-| 1 | macOS arm64, Linux x86_64 | Built and tested |
-| 2 | Windows x86_64 | Built and tested by a CI job |
-| 2 | Linux aarch64 | Expected to build, untested |
-| none | 32-bit targets, musl wheels | Not supported |
+PyPI has one prebuilt wheel, for macOS arm64. It uses the `abi3-py310` stable
+ABI, so the same file serves CPython 3.10 to 3.13. On other platforms pip builds
+the source distribution, which needs Rust 1.85 or newer.
 
-One wheel per platform covers CPython 3.10 to 3.13 through the `abi3-py310`
-stable ABI.
+| Platform | Install from PyPI | Testing |
+| --- | --- | --- |
+| macOS arm64 | Prebuilt wheel | Built and tested by CI |
+| Linux x86_64 | Builds from source | Built and tested by CI |
+| Windows x86_64 | Builds from source | Built and tested by CI |
+| Linux aarch64 | Builds from source | Installed once in a container, no CI job |
+| 32-bit targets, musl Linux | Not supported | Not tested |
 
 ## Contributing
 

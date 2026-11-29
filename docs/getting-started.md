@@ -3,18 +3,18 @@ title: "Install and use SEDMetrics"
 description: "Install SEDMetrics with pip or from source, then score sound event predictions from Python or add the core crate to a Rust project."
 faq:
   - q: "Which Python versions does SEDMetrics support?"
-    a: "CPython 3.10 to 3.13, with one wheel per platform."
+    a: "CPython 3.10 to 3.13."
   - q: "Do I need a Rust compiler?"
-    a: "Only to build from source. A compatible wheel installs without one. Building needs Rust 1.85 or newer."
+    a: "Not on macOS with Apple silicon, where PyPI has a prebuilt wheel. Other platforms build from source, which needs Rust 1.85 or newer."
 ---
 
 # Getting started with SEDMetrics
 
 SEDMetrics is a Python and Rust library that scores sound event detection output. Install it, pass reference and predicted events to `SEDMetrics.eval`, and read the metric together with the counts behind it.
 
-SEDMetrics requires Python 3.10 or newer. Building from source requires Rust
-1.85 or newer and maturin. A Rust compiler is not needed when a compatible
-wheel is available.
+SEDMetrics requires Python 3.10 or newer. PyPI has a prebuilt wheel for macOS on
+Apple silicon. On other platforms pip builds the package from source, which needs
+Rust 1.85 or newer.
 
 ## Install with pip
 
@@ -22,19 +22,29 @@ wheel is available.
 python -m pip install sedmetrics
 ```
 
-If a compatible wheel is unavailable, pip builds the source distribution and
-needs a Rust compiler.
+If you are not on macOS with Apple silicon, install Rust first, for example with
+[rustup](https://rustup.rs). The same command then compiles the package.
+
+The AudioSet Strong parquet adapter needs an optional dependency:
+
+```bash
+python -m pip install "sedmetrics[data]"
+```
 
 ## Install from source
 
+Source builds need Rust 1.85 or newer.
+
 ```bash
+git clone https://github.com/LakoreAI/sed-metrics.git
+cd sed-metrics
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install maturin
 maturin develop --release
 ```
 
-For AudioSet Strong parquet adapters, install the optional dependency with
+To add the AudioSet Strong dependency to a source checkout, run
 `python -m pip install '.[data]'` from the repository root.
 
 ## Evaluate more than one metric

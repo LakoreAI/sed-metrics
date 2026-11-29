@@ -74,6 +74,6 @@ uv run benchmarks/check_parity.py \
 - URBAN-SED annotates overlapping events of one class. Frame scores cannot
   separate them, so event F1 has an error-free value below 1.
 - PSDS here uses references with those events merged, as `sed_scores_eval`
-  requires. `sedmetrics` itself accepts overlaps and returns a different value.
+  requires. `sedmetrics` merges them itself, so its PSDS is the same either way.
 - Some offsets are stored as `10.000000000000002`. Times are rounded to
   microseconds so that they do not open an eleventh segment.

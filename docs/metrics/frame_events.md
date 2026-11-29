@@ -58,6 +58,14 @@ reference events do not add duplicate positives.
 
 Mapping currently uses a direct frame-by-event scan,
 $O(\text{frames} \times \text{events} \times \text{classes})$, followed by
-sorting for AP and AUROC. Reference-label and pooled-score fixtures should be
+sorting for AP and AUROC, and `frame.events` passes the whole reference list to
+the mapping once per recording and class. This is slow on large sets. On 2,000
+clips of 10 s with 10 classes and 40 ms frames, `frame.events` took 15.3 s, while
+per-class AP and AUROC with scikit-learn took 1.5 s. Both times include label
+mapping, and `frame.events` also computes precision, recall, F1 and the micro and
+macro results. These are medians over six synthetic detector variants on an
+Apple M5, measured on 28 November 2026 with `sedmetrics` 0.1.1.
+
+Reference-label and pooled-score fixtures should be
 compared with an independent implementation; no event-to-frame parity claim is
 made for a particular external benchmark.

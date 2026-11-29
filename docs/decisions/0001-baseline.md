@@ -44,6 +44,10 @@ Reversible by the maintainer, but applied here so the repository is usable.
 Consequence: CI runs Linux x86_64 and macOS arm64; Windows/aarch64 builds are
 best effort and cannot be claimed as verified.
 
+Update, 2026-11-29: PyPI carries a prebuilt wheel for macOS arm64 only, plus the
+source distribution. Other platforms build from source. The current table is
+under "Supported platforms" in the README.
+
 ### 3. CI: yes, now
 
 `.github/workflows/ci.yml` has three jobs: `rust` (fmt, clippy with `-D
