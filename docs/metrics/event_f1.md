@@ -219,10 +219,16 @@ macro recall are both `0.55` and their harmonic mean is `0.55`.
   maximum-matching oracle over deterministic pseudo-random small cases.
 - Numerical tolerance: fixtures compare with `1e-12` absolute tolerance on
   ratios derived from exact integer counts.
-- Complexity: eligibility is `O(n_ref * n_pred)` per group and Kuhn's algorithm
-  is `O(V * E)` in the worst case; both are computed per
-  `(recording, class)` group, so independent recordings and classes scale
-  separately.
+- Complexity: predictions are sorted by onset, so each reference only examines
+  the predictions whose onset lies within the onset collar, found by binary
+  search in $O(\log n_\text{pred})$. They are visited in the same order as a full
+  scan would visit them, so the pairs do not change. Kuhn's algorithm is
+  `O(V * E)` in the worst case, with `E` the number of eligible pairs. Augmenting
+  paths are searched with an explicit stack, so a long chain of displaced
+  matches cannot exhaust the call stack (a test runs a chain of 200,000). All of
+  this is per `(recording, class)` group, so independent recordings and classes
+  scale separately. A test compares the pairs with a plain recursive search
+  over every prediction on 4,000 pseudo-random groups.
 
 ## Limitations
 

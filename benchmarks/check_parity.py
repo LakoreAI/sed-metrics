@@ -2,7 +2,7 @@
 # /// script
 # requires-python = "==3.12.*"
 # dependencies = [
-#   "sedmetrics==0.1.2",
+#   "sedmetrics==0.1.3",
 #   "sed_eval==0.2.1",
 #   "sed_scores_eval==0.0.4",
 #   "scikit-learn==1.7.2",
@@ -19,7 +19,8 @@ PSDS2) and scikit-learn (frame average precision and AUROC). Both sides run in
 one process on one core, and the time to build each toolkit's input is recorded
 separately from the metric itself.
 
-    uv run benchmarks/check_parity.py --scores benchmarks/runs/scores/urban-sed-test
+    uv run benchmarks/check_parity.py --repeats 5 \
+        --scores benchmarks/runs/scores/synthetic-urban-sed-test --output parity.json
 """
 
 from __future__ import annotations
@@ -34,18 +35,12 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import compare_models as cm  # noqa: E402
+import common as cm  # noqa: E402
 
 
-def load_scores(directory: Path, meta: dict, name: str, window: int) -> np.ndarray:
-    raw = np.load(directory / f"{name}.npy")
-    if meta["score_columns"] != meta["classes"]:  # AudioSet output mapped to URBAN-SED
-        column = {c: i for i, c in enumerate(meta["score_columns"])}
-        raw = np.stack([
-            raw[[column[s] for s in cm.URBAN_SED_MAPPING[target]]].max(axis=0)
-            for target in meta["classes"]
-        ])
-    return cm.median(raw.astype(np.float32), window)
+def load_scores(directory: Path, name: str) -> np.ndarray:
+    """Saved scores, ``[classes, clips, frames]``."""
+    return np.load(directory / f"{name}.npy").astype(np.float32)
 
 
 class Clock:
@@ -59,7 +54,7 @@ class Clock:
         return value
 
 
-def check(directory: Path, name: str, window: int, thresholds) -> dict:
+def check(directory: Path, name: str) -> dict:
     import pandas as pd
     import sed_eval
     import sed_scores_eval.intersection_based as intersection_based
@@ -70,7 +65,7 @@ def check(directory: Path, name: str, window: int, thresholds) -> dict:
     classes, durations = meta["classes"], meta["durations"]
     references = [tuple(r) for r in meta["references"]]
     recordings = dict(enumerate(durations))
-    scores = load_scores(directory, meta, name, window)
+    scores = load_scores(directory, name)
     ours_clock, ref_clock = Clock(), Clock()
     comparisons: dict[str, dict] = {}
 
@@ -89,8 +84,7 @@ def check(directory: Path, name: str, window: int, thresholds) -> dict:
 
     predicted = []
     for c in range(len(classes)):
-        value = 0.25 if thresholds is None else thresholds[c]
-        predicted += cm.decode(scores[c], value, c, durations)
+        predicted += cm.decode(scores[c], meta.get("threshold", 0.25), c, durations)
 
     # Event and segment metrics against sed_eval.
     def to_lists(events):
@@ -209,21 +203,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--scores", type=Path, required=True)
     parser.add_argument("--names", nargs="+", help="score files to check (default: all)")
-    parser.add_argument("--median", type=int, default=0, help="median window in frames")
-    parser.add_argument("--results", type=Path,
-                        help="directory of evaluation JSON files with tuned thresholds")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repeats", type=int, default=1,
+                        help="time each variant this many times; values come from the first run")
     args = parser.parse_args()
+    if args.repeats < 1:
+        parser.error("--repeats must be at least 1")
     names = args.names or sorted(
         path.stem for path in args.scores.glob("*.npy") if not path.stem.endswith(".part")
     )
     runs = []
     for name in names:
-        thresholds = None
-        if args.results:
-            stored = cm.read_json(args.results / f"{name}.json")
-            thresholds = stored["validation_thresholds"]["segment_f1"]
-        run = check(args.scores, name, args.median, thresholds)
+        run = check(args.scores, name)
+        run["seconds_repeats"] = [run["seconds"]]
+        for _ in range(args.repeats - 1):
+            again = check(args.scores, name)
+            if again["comparisons"] != run["comparisons"]:
+                raise RuntimeError(f"{name}: a repeated run gave different values")
+            run["seconds_repeats"].append(again["seconds"])
         runs.append(run)
         worst = max(v["max_abs_difference"] for v in run["comparisons"].values())
         cm.log(f"{name}: largest difference {worst:.3e}")
@@ -232,7 +229,8 @@ def main() -> None:
                    f"max diff {entry['max_abs_difference']:.3e}")
         for side, seconds in run["seconds"].items():
             cm.log(f"   {side:10s} " + ", ".join(f"{k} {v:.2f}s" for k, v in seconds.items()))
-        cm.write_json(args.output, {"median_window": args.median, "runs": runs})
+        cm.write_json(args.output, {"repeats": args.repeats,
+                                    "runs": runs})
 
 
 if __name__ == "__main__":

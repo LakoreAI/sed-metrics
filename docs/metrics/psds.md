@@ -297,40 +297,52 @@ length, not half of the reference.
   environment is unavailable.
 - Rust-level tests cover the hand example, the no-detection case, cross-trigger
   accounting, malformed tracks, configuration conflicts and boundedness.
-- Complexity: per class and clip, $U$ distinct thresholds are scanned over $T$
-  frames and $R$ references, i.e. $O(UT + UTR)$ per class and clip, with
-  $U \le T$. This is a straightforward formulation. The reference implementation
-  uses an incremental method.
+- Algorithm: for each class and clip, frames are switched on in order of
+  decreasing score. Each frame starts a detection, extends one, or joins two, so
+  only that detection needs its DTC and CTTC outcome, and only the references it
+  overlaps can change their GTC outcome. Detections are kept in an ordered map
+  and references found by binary search; for CTTC, only classes with a
+  reference overlapping the detection are examined. Every sum is formed over
+  the same terms in the same order as an evaluation from scratch, so the counts
+  are identical to evaluating each threshold separately: a test compares both
+  on more than 10,000 pseudo-random class tracks, with ties, signed zeros,
+  references on frame edges, both DCASE profiles, random criteria and criteria
+  of zero.
+- Complexity: with $T$ frames, sorting costs $O(T \log T)$ per class and clip;
+  each frame then costs $O(\log T)$ plus the references and detections the
+  changed detection overlaps. The worst case, one long reference covered by
+  many short detections, is $O(T^2)$; evaluating every threshold separately
+  costs $O(UT + UDR)$ for $U$ distinct scores, $D$ detections and $R$ references.
+- Memory: one record per distinct score at which the counts change.
+  Cross-trigger changes are stored sparsely and only when the profile has a
+  cross-trigger criterion, and each class curve is evaluated while the counts
+  are summed, so no per-point vector over classes is kept.
 
 ### Measured speed and memory
 
-Measured on 28 November 2026 with `sedmetrics` 0.1.1, before references were
-merged, against `sed_scores_eval` 0.0.4 with `num_jobs=1`, on an Apple M5 with
-16 GB of memory.
-
-The class-count test uses random scores on 100 clips of 250 frames with two
-reference events per clip. Each cell is one run in a fresh process, and memory is
-the peak for that whole process.
-
-| Classes | Profile | SEDMetrics time | `sed_scores_eval` time | SEDMetrics peak memory | `sed_scores_eval` peak memory |
-| --- | --- | --- | --- | --- | --- |
-| 10 | PSDS1 | 0.14 s | 0.12 s | 91 MiB | 190 MiB |
-| 25 | PSDS1 | 0.41 s | 0.21 s | 268 MiB | 227 MiB |
-| 50 | PSDS1 | 0.88 s | 0.38 s | 906 MiB | 278 MiB |
-| 100 | PSDS1 | 2.37 s | 0.71 s | 2222 MiB | 389 MiB |
-| 10 | PSDS2 | 0.27 s | 0.41 s | 93 MiB | 216 MiB |
-| 25 | PSDS2 | 0.80 s | 1.29 s | 269 MiB | 397 MiB |
-| 50 | PSDS2 | 2.43 s | 3.51 s | 915 MiB | 996 MiB |
-| 100 | PSDS2 | 9.24 s | 11.30 s | 2234 MiB | 2199 MiB |
-
-SEDMetrics memory grows quickly with the class count. It keeps one cross-trigger
-count per other class at every stored operating-point change, including under
-PSDS1, where that term is off. Check the available memory before running PSDS on
-many classes.
+Measured on 3 December 2026 with `sedmetrics` 0.1.3 against `sed_scores_eval`
+0.0.4 with `num_jobs=1`, on an Apple M5 with 16 GB of memory under background
+load, one run per cell. Repeated measurements will replace these figures.
 
 On 2,000 clips of 10 s with 10 classes (URBAN-SED test annotations and synthetic
-scores), the median time over six synthetic detector variants was 2.7 s for both
-tools under PSDS1, and 4.1 s against 11.2 s under PSDS2.
+scores), PSDS1 took about 0.72 s against 2.5 s, and PSDS2 about 1.1 s against
+10.3 s, in single runs on each of six synthetic detector variants.
+
+The class-count test uses 100 clips of 250 frames with two reference events per
+clip (`benchmarks/psds_scaling.py`). Memory is the peak of the whole process,
+including the interpreter and the inputs. At 100 classes:
+
+| Scores | Profile | SEDMetrics time | `sed_scores_eval` time | SEDMetrics peak memory | `sed_scores_eval` peak memory |
+| --- | --- | --- | --- | --- | --- |
+| random | PSDS1 | 0.36 s | 0.69 s | 304 MiB | 384 MiB |
+| random | PSDS2 | 0.65 s | 10.58 s | 351 MiB | 2322 MiB |
+| structured | PSDS1 | 0.36 s | 0.66 s | 318 MiB | 384 MiB |
+| structured | PSDS2 | 0.64 s | 10.98 s | 356 MiB | 2136 MiB |
+
+Release 0.1.1 needed 2.37 s and 2,222 MiB for PSDS1 at 100 classes on the random
+scores, because it kept one cross-trigger count per other class at every
+operating point, also under PSDS1. Both tools return the same PSDS on the
+structured scores (0.1014 for PSDS1 and 1.0 for PSDS2).
 
 ## Limitations
 

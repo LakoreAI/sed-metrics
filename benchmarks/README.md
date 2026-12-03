@@ -1,73 +1,49 @@
-# Model comparison and metric checks
+# Metric checks
 
-Three scripts that use the published `sedmetrics` package. Each declares its
-own dependencies, so [`uv`](https://docs.astral.sh/uv/) can run it directly.
-Downloads and outputs go to `benchmarks/runs/`, which git ignores.
+Three scripts that check the metric algorithms: their values against the
+reference toolkits, how they react to controlled errors, and what they cost.
+Each declares its own dependencies, so [`uv`](https://docs.astral.sh/uv/) can run
+it directly; `common.py` holds the shared helpers. Outputs go to
+`benchmarks/runs/`, which git ignores. No detector model is involved anywhere:
+every score track is built from annotations or drawn at random.
 
 | Script | What it does |
 | --- | --- |
-| `compare_models.py` | Runs five pretrained detectors and scores them |
-| `check_parity.py` | Compares scores with `sed_eval`, `sed_scores_eval` and scikit-learn |
 | `perturbation_study.py` | Scores synthetic detectors that each contain one error |
+| `check_parity.py` | Compares scores and running times with `sed_eval`, `sed_scores_eval` and scikit-learn |
+| `psds_scaling.py` | Times PSDS and measures peak memory as the class count grows |
 
-## Models
+To measure a local build instead of the published package, run a script with a
+Python that has that build installed (`python -I benchmarks/<script>.py ...`).
 
-AudioSet Strong checkpoints from
-[PretrainedSED](https://github.com/fschmid56/PretrainedSED) (MIT), pinned to
-commit `1aa47e4`: `ATST-F`, `BEATs`, `fPaSST`, `M2D` and `frame_mn10`.
-Checkpoints are checked against SHA-256 sums.
+## Synthetic detectors and the cross-check
 
-Model inference in `compare_models.py` has not been run yet. The other stages
-have been tested with random stand-in scores. Start with `--limit 32`.
-
-## URBAN-SED (zero-shot)
-
-Needs the extracted `URBAN-SED_v2.0.0` directory (CC BY 4.0). The models were
-trained on AudioSet, so each URBAN-SED class takes the maximum over a fixed list
-of AudioSet classes (`URBAN_SED_MAPPING` in the script). Thresholds are chosen
-on the validation split and applied to the test split.
-
-```bash
-uv run benchmarks/compare_models.py predict  --dataset urban-sed --urban-sed DIR --limit 32
-uv run benchmarks/compare_models.py predict  --dataset urban-sed --urban-sed DIR
-uv run benchmarks/compare_models.py evaluate --dataset urban-sed
-uv run benchmarks/compare_models.py report
-```
-
-## AudioSet Strong evaluation split
-
-The audio comes from the `CLAPv2/audioset_strong` dataset on Hugging Face, about
-15.6 GB. Ground truth follows the PretrainedSED evaluation: training classes
-only, overlapping events of one class merged, clips without events dropped.
-
-```bash
-uv run benchmarks/compare_models.py fetch    --dataset audioset-strong
-uv run benchmarks/compare_models.py predict  --dataset audioset-strong
-uv run benchmarks/compare_models.py evaluate --dataset audioset-strong
-uv run benchmarks/compare_models.py report
-```
-
-Scores take about 3.5 GB of disk per model. PSDS1 is computed one class at a
-time and averaged without the standard deviation penalty, which is how the
-upstream repository reports its macro-averaged value. Joint PSDS over all
-classes is not attempted: memory grows quickly with the class count.
-
-Results are written to `benchmarks/runs/results/` (`tables.md`, CSV and JSON).
-
-## Cross-check against the reference toolkits
+`perturbation_study.py` needs the extracted `URBAN-SED_v2.0.0` directory
+(CC BY 4.0). It writes score tracks built from the test annotations, one file
+per error, together with the annotations they were built from. `check_parity.py`
+reads those files, so it no longer needs the dataset.
 
 ```bash
 uv run benchmarks/perturbation_study.py --urban-sed DIR
 uv run benchmarks/check_parity.py \
-  --scores benchmarks/runs/scores/synthetic-urban-sed-test \
+  --scores benchmarks/runs/scores/synthetic-urban-sed-test --repeats 5 \
   --output benchmarks/runs/results/parity-synthetic.json
-
-# The same check on model scores, after `evaluate --dataset urban-sed`:
-uv run benchmarks/check_parity.py \
-  --scores benchmarks/runs/scores/urban-sed-test --median 9 \
-  --results benchmarks/runs/results/urban-sed \
-  --output benchmarks/runs/results/parity-models.json
 ```
+
+`--repeats` times every variant several times; the compared values come from the
+first run, and a repeated run that gives different values stops the script.
+
+## PSDS cost against the number of classes
+
+```bash
+uv run benchmarks/psds_scaling.py --repeats 5 \
+  --output benchmarks/runs/results/scaling.json
+```
+
+Synthetic scores on 100 clips of 250 frames with two reference events per clip,
+at 10, 25, 50 and 100 classes. `random` scores give PSDS 0 in both tools;
+`structured` scores raise the frames inside each reference, so PSDS is above 0.
+Every run is a fresh process, and peak memory covers the whole process.
 
 ## Things that change the numbers
 

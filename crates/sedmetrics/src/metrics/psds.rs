@@ -194,37 +194,22 @@ pub struct PsdsResult {
     pub config: PsdsConfig,
 }
 
+/// Change of the counts between two adjacent thresholds.
+///
+/// Cross-trigger changes are sparse, `(other class index, change)`, because most
+/// threshold steps change no cross-trigger count. Storing them densely costs one
+/// integer per other class for every change point, which dominates memory for
+/// large class sets.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Stats {
+struct Delta {
     tps: i64,
     fps: i64,
-    cts: Vec<i64>,
+    cts: Vec<(u32, i64)>,
 }
 
-impl Stats {
-    fn subtract(&self, other: &Stats) -> Stats {
-        Stats {
-            tps: self.tps - other.tps,
-            fps: self.fps - other.fps,
-            cts: self
-                .cts
-                .iter()
-                .zip(&other.cts)
-                .map(|(left, right)| left - right)
-                .collect(),
-        }
-    }
-
+impl Delta {
     fn is_zero(&self) -> bool {
-        self.tps == 0 && self.fps == 0 && self.cts.iter().all(|count| *count == 0)
-    }
-
-    fn add_assign(&mut self, other: &Stats) {
-        self.tps += other.tps;
-        self.fps += other.fps;
-        for (left, right) in self.cts.iter_mut().zip(&other.cts) {
-            *left += right;
-        }
+        self.tps == 0 && self.fps == 0 && self.cts.is_empty()
     }
 }
 
@@ -255,94 +240,316 @@ fn intersection(left: (f64, f64), right: (f64, f64)) -> f64 {
     (end - start).max(0.0)
 }
 
-/// DTC-relevant detections and the per-reference GTC outcome at one threshold.
-fn criterion_stats(
-    detections: &[(f64, f64)],
-    references: &[(f64, f64)],
-    other_references: &[Vec<(f64, f64)>],
-    config: &PsdsConfig,
-) -> Stats {
-    let decimals = config.time_decimals;
-    let mut relevant = vec![false; detections.len()];
-    for (index, detection) in detections.iter().enumerate() {
-        let length = detection.1 - detection.0;
-        let covered: f64 = references
+/// Merged references of one recording, as the sweep needs them.
+struct RecordingReferences {
+    /// Disjoint, sorted references per class index.
+    by_class: Vec<Vec<(f64, f64)>>,
+    /// Every merged reference with its class index, sorted by onset.
+    all: Vec<(f64, f64, usize)>,
+    /// Longest merged reference, seconds.
+    longest: f64,
+}
+
+impl RecordingReferences {
+    fn new(by_class: Vec<Vec<(f64, f64)>>) -> Self {
+        let mut all: Vec<(f64, f64, usize)> = by_class
             .iter()
-            .map(|reference| intersection(*detection, *reference))
-            .sum();
-        relevant[index] =
-            round_to(covered, decimals) >= round_to(config.dtc_threshold * length, decimals);
+            .enumerate()
+            .flat_map(|(class, intervals)| {
+                intervals.iter().map(move |(on, off)| (*on, *off, class))
+            })
+            .collect();
+        all.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let longest = all.iter().map(|(on, off, _)| off - on).fold(0.0, f64::max);
+        Self {
+            by_class,
+            all,
+            longest,
+        }
+    }
+}
+
+/// Indices of the sorted, disjoint `intervals` that overlap `span` for a
+/// positive time.
+fn overlapping(intervals: &[(f64, f64)], span: (f64, f64)) -> std::ops::Range<usize> {
+    let low = intervals.partition_point(|interval| interval.1 <= span.0);
+    let high = intervals.partition_point(|interval| interval.0 < span.1);
+    low..high.max(low)
+}
+
+/// Whether `covered` reaches `fraction` of `length` after rounding.
+fn meets(covered: f64, fraction: f64, length: f64, decimals: u32) -> bool {
+    round_to(covered, decimals) >= round_to(fraction * length, decimals)
+}
+
+/// One detection: a maximal run of active frames `[start, end)`, keyed by start.
+struct Run {
+    end: usize,
+    relevant: bool,
+    /// Other-class indices this run counts as a cross-trigger on.
+    cross: Vec<u32>,
+}
+
+/// Criterion counts of one class in one recording, updated as frames switch on
+/// in order of decreasing score.
+///
+/// Detections at threshold `s` are the maximal runs of frames with score at
+/// least `s`. Lowering the threshold to the next distinct score switches on the
+/// frames with that score; each one starts a run, extends one, or joins two.
+/// Only the new run needs its DTC and CTTC outcome, and only the references it
+/// overlaps can change their GTC outcome. Every sum is formed over the same
+/// terms in the same order as a recomputation from scratch, so the counts are
+/// identical to evaluating each threshold separately.
+struct Sweep<'a> {
+    boundaries: &'a [f64],
+    references: &'a RecordingReferences,
+    class: usize,
+    config: &'a PsdsConfig,
+    runs: BTreeMap<usize, Run>,
+    true_positive: Vec<bool>,
+    tps: i64,
+    fps: i64,
+    cts: Vec<i64>,
+    changes: Vec<(u32, i64)>,
+    dirty: Vec<usize>,
+    is_dirty: Vec<bool>,
+}
+
+impl<'a> Sweep<'a> {
+    fn new(
+        boundaries: &'a [f64],
+        references: &'a RecordingReferences,
+        class: usize,
+        n_cross: usize,
+        config: &'a PsdsConfig,
+    ) -> Self {
+        let n_own = references.by_class[class].len();
+        let mut sweep = Self {
+            boundaries,
+            references,
+            class,
+            config,
+            runs: BTreeMap::new(),
+            true_positive: vec![false; n_own],
+            tps: 0,
+            fps: 0,
+            cts: vec![0; n_cross],
+            changes: Vec::new(),
+            dirty: Vec::new(),
+            is_dirty: vec![false; n_own],
+        };
+        // With no detections a reference can only pass GTC when its threshold
+        // rounds to zero.
+        for index in 0..n_own {
+            sweep.update_reference(index);
+        }
+        sweep
     }
 
-    // GTC: only DTC-relevant detections contribute to a reference.
-    let mut tps = 0_i64;
-    for reference in references {
-        let length = reference.1 - reference.0;
-        let covered: f64 = detections
-            .iter()
-            .zip(&relevant)
-            .filter(|(_, is_relevant)| **is_relevant)
-            .map(|(detection, _)| intersection(*detection, *reference))
-            .sum();
-        if round_to(covered, decimals) >= round_to(config.gtc_threshold * length, decimals) {
-            tps += 1;
+    fn own(&self) -> &'a [(f64, f64)] {
+        &self.references.by_class[self.class]
+    }
+
+    fn span(&self, start: usize, end: usize) -> (f64, f64) {
+        (self.boundaries[start], self.boundaries[end])
+    }
+
+    /// Switch on frame `frame`, which must be off.
+    fn activate(&mut self, frame: usize) {
+        let mut start = frame;
+        if let Some((&left, run)) = self.runs.range(..frame).next_back() {
+            if run.end == frame {
+                start = left;
+            }
+        }
+        if start != frame {
+            let run = self.runs.remove(&start).expect("run found above");
+            self.count(&run, -1);
+        }
+        let mut end = frame + 1;
+        if let Some(run) = self.runs.remove(&(frame + 1)) {
+            end = run.end;
+            self.count(&run, -1);
+        }
+        let run = self.evaluate_run(start, end);
+        self.count(&run, 1);
+        self.runs.insert(start, run);
+
+        // References this run overlaps are the only ones whose GTC can change.
+        let span = self.span(start, end);
+        for index in overlapping(self.own(), span) {
+            if !self.is_dirty[index] {
+                self.is_dirty[index] = true;
+                self.dirty.push(index);
+            }
         }
     }
 
-    let mut cts = vec![0_i64; other_references.len()];
-    if let Some(cttc_threshold) = config.cttc_threshold {
-        for (index, detection) in detections.iter().enumerate() {
-            if relevant[index] {
-                continue;
-            }
-            let length = detection.1 - detection.0;
-            for (other_index, references) in other_references.iter().enumerate() {
-                let covered: f64 = references
-                    .iter()
-                    .map(|reference| intersection(*detection, *reference))
-                    .sum();
-                if round_to(covered, decimals) >= round_to(cttc_threshold * length, decimals) {
-                    cts[other_index] += 1;
+    fn count(&mut self, run: &Run, sign: i64) {
+        if run.relevant {
+            return;
+        }
+        self.fps += sign;
+        for other in &run.cross {
+            self.cts[*other as usize] += sign;
+            self.changes.push((*other, sign));
+        }
+    }
+
+    fn evaluate_run(&self, start: usize, end: usize) -> Run {
+        let decimals = self.config.time_decimals;
+        let span = self.span(start, end);
+        let length = span.1 - span.0;
+        let own = self.own();
+        let covered: f64 = own[overlapping(own, span)]
+            .iter()
+            .map(|reference| intersection(span, *reference))
+            .sum();
+        let relevant = meets(covered, self.config.dtc_threshold, length, decimals);
+        let mut cross = Vec::new();
+        if let (false, Some(fraction)) = (relevant, self.config.cttc_threshold) {
+            let other_index =
+                |class: usize| (if class < self.class { class } else { class - 1 }) as u32;
+            if meets(0.0, fraction, length, decimals) {
+                // The criterion holds without any overlap: every other class counts.
+                cross.extend(
+                    (0..self.references.by_class.len())
+                        .filter(|c| *c != self.class)
+                        .map(other_index),
+                );
+            } else {
+                // Only classes with a reference overlapping the run can reach it.
+                let all = &self.references.all;
+                let mut classes: Vec<usize> = Vec::new();
+                let mut index = all.partition_point(|reference| reference.0 < span.1);
+                while index > 0 {
+                    index -= 1;
+                    let (onset, offset, class) = all[index];
+                    if onset + 2.0 * self.references.longest < span.0 {
+                        break;
+                    }
+                    if class != self.class && offset > span.0 {
+                        classes.push(class);
+                    }
+                }
+                classes.sort_unstable();
+                classes.dedup();
+                for class in classes {
+                    let intervals = &self.references.by_class[class];
+                    let covered: f64 = intervals[overlapping(intervals, span)]
+                        .iter()
+                        .map(|reference| intersection(span, *reference))
+                        .sum();
+                    if meets(covered, fraction, length, decimals) {
+                        cross.push(other_index(class));
+                    }
                 }
             }
         }
+        Run {
+            end,
+            relevant,
+            cross,
+        }
     }
 
-    Stats {
-        tps,
-        fps: detections.len() as i64 - relevant.iter().filter(|flag| **flag).count() as i64,
-        cts,
-    }
-}
-
-/// Maximal runs of frames with `score >= threshold`.
-fn detections_at(scores: &[f64], boundaries: &[f64], threshold: f64) -> Vec<(f64, f64)> {
-    let mut detections = Vec::new();
-    let mut start: Option<usize> = None;
-    for (index, score) in scores.iter().enumerate() {
-        if *score >= threshold {
-            if start.is_none() {
-                start = Some(index);
+    /// Recompute the GTC outcome of one reference from the current runs.
+    fn update_reference(&mut self, index: usize) {
+        let reference = self.own()[index];
+        let boundaries = self.boundaries;
+        // Frame containing the onset; a run overlapping the reference starts at
+        // or after the run that contains this frame.
+        let first = boundaries
+            .partition_point(|edge| *edge <= reference.0)
+            .saturating_sub(1);
+        let mut from = first;
+        if let Some((&start, run)) = self.runs.range(..=first).next_back() {
+            if run.end > first {
+                from = start;
             }
-        } else if let Some(start) = start.take() {
-            detections.push((boundaries[start], boundaries[index]));
+        }
+        let stop = boundaries.partition_point(|edge| *edge < reference.1);
+        let covered: f64 = self
+            .runs
+            .range(from..stop.max(from))
+            .filter(|(_, run)| run.relevant)
+            .map(|(start, run)| intersection((boundaries[*start], boundaries[run.end]), reference))
+            .sum();
+        let passes = meets(
+            covered,
+            self.config.gtc_threshold,
+            reference.1 - reference.0,
+            self.config.time_decimals,
+        );
+        if passes != self.true_positive[index] {
+            self.true_positive[index] = passes;
+            self.tps += if passes { 1 } else { -1 };
         }
     }
-    if let Some(start) = start {
-        detections.push((boundaries[start], boundaries[scores.len()]));
+
+    /// Finish one threshold: refresh the GTC outcomes it may have changed.
+    fn settle(&mut self) {
+        let dirty = std::mem::take(&mut self.dirty);
+        for index in dirty {
+            self.is_dirty[index] = false;
+            self.update_reference(index);
+        }
     }
-    detections
 }
 
-fn unique_sorted(values: &mut [f64]) -> Vec<f64> {
-    values.sort_by(f64::total_cmp);
-    let mut unique: Vec<f64> = Vec::with_capacity(values.len());
-    for value in values.iter() {
-        if unique.last().is_none_or(|last| *last != *value) {
-            unique.push(*value);
+/// Count changes of one class in one recording at each distinct score.
+///
+/// `delta_i = stats(s_i) - stats(s_{i+1})` for ascending distinct scores, where
+/// the stats above the highest score are zero; zero deltas are dropped. The
+/// result is in ascending order of score.
+fn track_deltas(
+    scores: &[f64],
+    boundaries: &[f64],
+    references: &RecordingReferences,
+    class: usize,
+    n_cross: usize,
+    config: &PsdsConfig,
+) -> Vec<(f64, Delta)> {
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|left, right| scores[*right].total_cmp(&scores[*left]));
+
+    let mut sweep = Sweep::new(boundaries, references, class, n_cross, config);
+    let mut previous = (0_i64, 0_i64);
+    let mut deltas = Vec::new();
+    let mut position = 0;
+    while position < order.len() {
+        let value = scores[order[position]];
+        let mut threshold = value;
+        while position < order.len() && scores[order[position]] == value {
+            // Equal scores form one threshold; report the lowest in total order
+            // (matters only for signed zeros).
+            threshold = scores[order[position]];
+            sweep.activate(order[position]);
+            position += 1;
+        }
+        sweep.settle();
+        let mut cts = std::mem::take(&mut sweep.changes);
+        cts.sort_unstable_by_key(|(other, _)| *other);
+        cts.dedup_by(|next, kept| {
+            let same = next.0 == kept.0;
+            if same {
+                kept.1 += next.1;
+            }
+            same
+        });
+        cts.retain(|(_, change)| *change != 0);
+        let delta = Delta {
+            tps: sweep.tps - previous.0,
+            fps: sweep.fps - previous.1,
+            cts,
+        };
+        previous = (sweep.tps, sweep.fps);
+        if !delta.is_zero() {
+            deltas.push((threshold, delta));
         }
     }
-    unique
+    deltas.reverse(); // ascending scores
+    deltas
 }
 
 /// Area under a staircase curve, left endpoints, truncated at `max_x`.
@@ -449,37 +656,36 @@ pub fn merge_postprocessings(results: &[PsdsResult]) -> Result<PsdsResult, &'sta
     })
 }
 
-/// Turn per-threshold deltas into the operating-point series of one class.
-fn accumulate_operating_points(
-    mut deltas: Vec<(f64, Stats)>,
-    n_other_classes: usize,
-) -> Vec<(f64, Stats)> {
+/// Turn per-threshold deltas into the `(efpr, tpr)` operating points of one class.
+///
+/// Deltas with equal scores are combined, then summed from the highest score
+/// down. Each operating point is evaluated as soon as its counts are known, so
+/// only one running count vector is held. The last point is the one with no
+/// detections.
+fn operating_points<F>(mut deltas: Vec<(f64, Delta)>, n_cross: usize, point: F) -> Vec<(f64, f64)>
+where
+    F: Fn(i64, i64, &[i64]) -> (f64, f64),
+{
     deltas.sort_by(|left, right| left.0.total_cmp(&right.0));
-    let mut accumulated: Vec<(f64, Stats)> = Vec::new();
-    for (score, stats) in deltas {
-        match accumulated.last_mut() {
-            Some((last_score, accumulated_stats)) if *last_score == score => {
-                accumulated_stats.add_assign(&stats);
+    let (mut tps, mut fps) = (0_i64, 0_i64);
+    let mut cts = vec![0_i64; n_cross];
+    let mut points: Vec<(f64, f64)> = Vec::with_capacity(deltas.len() + 1);
+    let mut index = deltas.len();
+    while index > 0 {
+        let score = deltas[index - 1].0;
+        while index > 0 && deltas[index - 1].0 == score {
+            let delta = &deltas[index - 1].1;
+            tps += delta.tps;
+            fps += delta.fps;
+            for (other, change) in &delta.cts {
+                cts[*other as usize] += change;
             }
-            _ => accumulated.push((score, stats)),
+            index -= 1;
         }
+        points.push(point(tps, fps, &cts));
     }
-
-    let empty = || Stats {
-        tps: 0,
-        fps: 0,
-        cts: vec![0; n_other_classes],
-    };
-    let mut running = empty();
-    let mut operating_points: Vec<(f64, Stats)> = Vec::with_capacity(accumulated.len() + 1);
-    for (score, stats) in accumulated.iter().rev() {
-        running.add_assign(stats);
-        operating_points.push((*score, running.clone()));
-    }
-    operating_points.reverse();
-    // The "no detections" operating point.
-    operating_points.push((f64::INFINITY, empty()));
-    operating_points
+    points.push(point(0, 0, &vec![0_i64; n_cross]));
+    points
 }
 
 /// Compute PSDS and its per-class curves.
@@ -624,71 +830,42 @@ pub fn psds(
         });
     }
 
-    // Deltas of the intermediate statistics w.r.t. the threshold, per class.
-    let mut deltas: Vec<Vec<(f64, Stats)>> = vec![Vec::new(); classes.len()];
+    let n_cross = if config.cttc_threshold.is_some() {
+        classes.len().saturating_sub(1)
+    } else {
+        0
+    };
+    let indexed: BTreeMap<u32, RecordingReferences> = references_by_recording
+        .into_iter()
+        .map(|(recording_id, by_class)| (recording_id, RecordingReferences::new(by_class)))
+        .collect();
+    let no_references = RecordingReferences::new(vec![Vec::new(); classes.len()]);
+
+    // Count changes at each distinct score, per class, over all recordings.
+    let mut deltas: Vec<Vec<(f64, Delta)>> = vec![Vec::new(); classes.len()];
     for track in tracks {
         let frames = track.n_frames();
         let n_classes = track.class_ids.len();
-        let empty: Vec<Vec<(f64, f64)>> = vec![Vec::new(); classes.len()];
-        let recording_references = references_by_recording
-            .get(&track.recording_id)
-            .unwrap_or(&empty);
-
+        let recording_references = indexed.get(&track.recording_id).unwrap_or(&no_references);
         for (column, class_id) in track.class_ids.iter().enumerate() {
             let index = class_index[class_id];
             let scores: Vec<f64> = (0..frames)
                 .map(|frame| track.scores[frame * n_classes + column] as f64)
                 .collect();
-            let mut thresholds = scores.clone();
-            let thresholds = unique_sorted(&mut thresholds);
-
-            let other_references: Vec<Vec<(f64, f64)>> = classes
-                .iter()
-                .enumerate()
-                .filter(|(other_index, _)| *other_index != index)
-                .map(|(other_index, _)| recording_references[other_index].clone())
-                .collect();
-
-            let mut per_threshold: Vec<Stats> = Vec::with_capacity(thresholds.len());
-            for threshold in &thresholds {
-                let detections = detections_at(&scores, &track.boundaries, *threshold);
-                per_threshold.push(criterion_stats(
-                    &detections,
-                    &recording_references[index],
-                    &other_references,
-                    config,
-                ));
-            }
-
-            // delta_i = stats(s_i) - stats(s_{i+1}); the last one is vs. zero.
-            for (position, threshold) in thresholds.iter().enumerate() {
-                let next = per_threshold
-                    .get(position + 1)
-                    .cloned()
-                    .unwrap_or_else(|| Stats {
-                        tps: 0,
-                        fps: 0,
-                        cts: vec![0; per_threshold[0].cts.len()],
-                    });
-                let delta = per_threshold[position].subtract(&next);
-                if !delta.is_zero() {
-                    deltas[index].push((*threshold, delta));
-                }
-            }
+            deltas[index].extend(track_deltas(
+                &scores,
+                &track.boundaries,
+                recording_references,
+                index,
+                n_cross,
+                config,
+            ));
         }
     }
 
-    // Accumulate equal change-point scores per class, then reverse cumsum.
-    let operating_points: Vec<Vec<(f64, Stats)>> = deltas
-        .into_iter()
-        .map(|class_deltas| {
-            accumulate_operating_points(class_deltas, classes.len().saturating_sub(1))
-        })
-        .collect();
-
     let unit = config.unit.seconds_per_unit();
     let mut class_results: Vec<ClassPsds> = Vec::with_capacity(classes.len());
-    for (class_index_value, class_id) in classes.iter().enumerate() {
+    for ((class_index_value, class_id), class_deltas) in classes.iter().enumerate().zip(deltas) {
         let n_reference = reference_count[class_index_value];
         if n_reference == 0 {
             return Err(ValidationError::ClassWithoutReferences {
@@ -696,29 +873,26 @@ pub fn psds(
             });
         }
 
-        let mut points: Vec<(f64, f64)> = operating_points[class_index_value]
-            .iter()
-            .map(|(_, stats)| {
-                let tpr = stats.tps as f64 / n_reference as f64;
-                let mut efpr = stats.fps as f64 / dataset_duration;
-                if config.alpha_ct > 0.0 {
-                    let mut cross_rates = Vec::with_capacity(stats.cts.len());
-                    for (other_index, count) in stats.cts.iter().enumerate() {
-                        let other = if other_index < class_index_value {
-                            other_index
-                        } else {
-                            other_index + 1
-                        };
-                        cross_rates.push(*count as f64 / reference_duration[other].max(1e-12));
-                    }
-                    if !cross_rates.is_empty() {
-                        let mean = cross_rates.iter().sum::<f64>() / cross_rates.len() as f64;
-                        efpr += config.alpha_ct * mean;
-                    }
+        let mut points = operating_points(class_deltas, n_cross, |tps, fps, cts| {
+            let tpr = tps as f64 / n_reference as f64;
+            let mut efpr = fps as f64 / dataset_duration;
+            if config.alpha_ct > 0.0 {
+                let mut cross_rates = Vec::with_capacity(cts.len());
+                for (other_index, count) in cts.iter().enumerate() {
+                    let other = if other_index < class_index_value {
+                        other_index
+                    } else {
+                        other_index + 1
+                    };
+                    cross_rates.push(*count as f64 / reference_duration[other].max(1e-12));
                 }
-                (efpr * unit, tpr)
-            })
-            .collect();
+                if !cross_rates.is_empty() {
+                    let mean = cross_rates.iter().sum::<f64>() / cross_rates.len() as f64;
+                    efpr += config.alpha_ct * mean;
+                }
+            }
+            (efpr * unit, tpr)
+        });
         // (efpr, tpr): the raw PSDS coordinates are eFPR-first.
 
         // Pareto frontier: ascending eFPR, keep strictly increasing TPR.
@@ -799,4 +973,281 @@ pub fn psds(
         dataset_duration,
         config: *config,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The sweep against the direct method: evaluate every distinct score
+    //! separately, from scratch. Both must give identical counts.
+
+    use super::*;
+
+    /// Criterion counts of one class at one threshold.
+    ///
+    /// `cts` holds one cross-trigger count per other class when the profile has a
+    /// cross-trigger criterion, and is empty otherwise.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    struct Stats {
+        tps: i64,
+        fps: i64,
+        cts: Vec<i64>,
+    }
+
+    impl Delta {
+        fn between(current: &Stats, next: &Stats) -> Delta {
+            let cts = current
+                .cts
+                .iter()
+                .zip(&next.cts)
+                .enumerate()
+                .filter(|(_, (left, right))| left != right)
+                .map(|(index, (left, right))| (index as u32, left - right))
+                .collect();
+            Delta {
+                tps: current.tps - next.tps,
+                fps: current.fps - next.fps,
+                cts,
+            }
+        }
+    }
+
+    /// DTC-relevant detections and the per-reference GTC outcome at one threshold.
+    fn criterion_stats(
+        detections: &[(f64, f64)],
+        references: &[(f64, f64)],
+        other_references: &[Vec<(f64, f64)>],
+        config: &PsdsConfig,
+    ) -> Stats {
+        let decimals = config.time_decimals;
+        let mut relevant = vec![false; detections.len()];
+        for (index, detection) in detections.iter().enumerate() {
+            let length = detection.1 - detection.0;
+            let covered: f64 = references
+                .iter()
+                .map(|reference| intersection(*detection, *reference))
+                .sum();
+            relevant[index] =
+                round_to(covered, decimals) >= round_to(config.dtc_threshold * length, decimals);
+        }
+
+        // GTC: only DTC-relevant detections contribute to a reference.
+        let mut tps = 0_i64;
+        for reference in references {
+            let length = reference.1 - reference.0;
+            let covered: f64 = detections
+                .iter()
+                .zip(&relevant)
+                .filter(|(_, is_relevant)| **is_relevant)
+                .map(|(detection, _)| intersection(*detection, *reference))
+                .sum();
+            if round_to(covered, decimals) >= round_to(config.gtc_threshold * length, decimals) {
+                tps += 1;
+            }
+        }
+
+        // `other_references` is empty when the profile has no cross-trigger criterion.
+        let mut cts = vec![0_i64; other_references.len()];
+        if let Some(cttc_threshold) = config.cttc_threshold {
+            for (index, detection) in detections.iter().enumerate() {
+                if relevant[index] {
+                    continue;
+                }
+                let length = detection.1 - detection.0;
+                for (other_index, references) in other_references.iter().enumerate() {
+                    let covered: f64 = references
+                        .iter()
+                        .map(|reference| intersection(*detection, *reference))
+                        .sum();
+                    if round_to(covered, decimals) >= round_to(cttc_threshold * length, decimals) {
+                        cts[other_index] += 1;
+                    }
+                }
+            }
+        }
+
+        Stats {
+            tps,
+            fps: detections.len() as i64 - relevant.iter().filter(|flag| **flag).count() as i64,
+            cts,
+        }
+    }
+
+    /// Maximal runs of frames with `score >= threshold`.
+    fn detections_at(scores: &[f64], boundaries: &[f64], threshold: f64) -> Vec<(f64, f64)> {
+        let mut detections = Vec::new();
+        let mut start: Option<usize> = None;
+        for (index, score) in scores.iter().enumerate() {
+            if *score >= threshold {
+                if start.is_none() {
+                    start = Some(index);
+                }
+            } else if let Some(start) = start.take() {
+                detections.push((boundaries[start], boundaries[index]));
+            }
+        }
+        if let Some(start) = start {
+            detections.push((boundaries[start], boundaries[scores.len()]));
+        }
+        detections
+    }
+
+    fn unique_sorted(values: &mut [f64]) -> Vec<f64> {
+        values.sort_by(f64::total_cmp);
+        let mut unique: Vec<f64> = Vec::with_capacity(values.len());
+        for value in values.iter() {
+            if unique.last().is_none_or(|last| *last != *value) {
+                unique.push(*value);
+            }
+        }
+        unique
+    }
+
+    /// Deltas of one class in one recording, threshold by threshold.
+    fn direct_deltas(
+        scores: &[f64],
+        boundaries: &[f64],
+        by_class: &[Vec<(f64, f64)>],
+        index: usize,
+        config: &PsdsConfig,
+    ) -> Vec<(f64, Delta)> {
+        let mut thresholds = scores.to_vec();
+        let thresholds = unique_sorted(&mut thresholds);
+        let other_references: Vec<Vec<(f64, f64)>> = if config.cttc_threshold.is_some() {
+            (0..by_class.len())
+                .filter(|other| *other != index)
+                .map(|other| by_class[other].clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let per_threshold: Vec<Stats> = thresholds
+            .iter()
+            .map(|threshold| {
+                let detections = detections_at(scores, boundaries, *threshold);
+                criterion_stats(&detections, &by_class[index], &other_references, config)
+            })
+            .collect();
+        let mut deltas = Vec::new();
+        for (position, threshold) in thresholds.iter().enumerate() {
+            let next = per_threshold
+                .get(position + 1)
+                .cloned()
+                .unwrap_or_else(|| Stats {
+                    tps: 0,
+                    fps: 0,
+                    cts: vec![0; per_threshold[0].cts.len()],
+                });
+            let delta = Delta::between(&per_threshold[position], &next);
+            if !delta.is_zero() {
+                deltas.push((*threshold, delta));
+            }
+        }
+        deltas
+    }
+
+    /// Small deterministic generator (xorshift64*), so the test needs no crate.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1_u64 << 53) as f64
+        }
+    }
+
+    #[test]
+    fn sweep_matches_direct_evaluation() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut cases = 0;
+        for case in 0..3000 {
+            let frames = 1 + rng.below(40) as usize;
+            let n_classes = 1 + rng.below(4) as usize;
+            // Uneven frame edges; some cases use edges that are not exact in binary.
+            let mut boundaries = vec![0.0];
+            for _ in 0..frames {
+                let step = if case % 3 == 0 {
+                    0.04
+                } else {
+                    0.01 + rng.unit() * 0.3
+                };
+                boundaries.push(boundaries.last().unwrap() + step);
+            }
+            let duration = *boundaries.last().unwrap();
+            let mut by_class = vec![Vec::new(); n_classes];
+            for intervals in by_class.iter_mut() {
+                for _ in 0..rng.below(5) {
+                    let (onset, offset) = if rng.below(3) == 0 {
+                        // Exactly on frame edges, including the recording end.
+                        let first = rng.below(frames as u64) as usize;
+                        let last = first + 1 + rng.below((frames - first) as u64) as usize;
+                        (boundaries[first], boundaries[last])
+                    } else {
+                        let onset = rng.unit() * duration;
+                        (
+                            onset,
+                            (onset + 0.001 + rng.unit() * duration * 0.5).min(duration),
+                        )
+                    };
+                    if offset > onset {
+                        intervals.push((onset, offset));
+                    }
+                }
+                merge_connected(intervals);
+            }
+            let references = RecordingReferences::new(by_class.clone());
+            // Few distinct levels give many ties; f32 rounding as in the library.
+            let levels = 1 + rng.below(8);
+            let scores: Vec<f64> = (0..frames)
+                .map(|_| {
+                    if case % 2 == 0 {
+                        (rng.below(levels) as f64 / levels as f64) as f32 as f64
+                    } else {
+                        rng.unit() as f32 as f64
+                    }
+                })
+                .collect();
+            for config in [
+                PsdsConfig::default(),
+                PsdsConfig::psds2(),
+                PsdsConfig {
+                    dtc_threshold: rng.unit(),
+                    gtc_threshold: rng.unit(),
+                    cttc_threshold: Some(rng.unit()),
+                    alpha_ct: 1.0,
+                    ..PsdsConfig::default()
+                },
+                PsdsConfig {
+                    dtc_threshold: 0.0,
+                    gtc_threshold: 0.0,
+                    cttc_threshold: Some(0.0),
+                    alpha_ct: 1.0,
+                    ..PsdsConfig::default()
+                },
+            ] {
+                let n_cross = if config.cttc_threshold.is_some() {
+                    n_classes - 1
+                } else {
+                    0
+                };
+                for index in 0..n_classes {
+                    let expected = direct_deltas(&scores, &boundaries, &by_class, index, &config);
+                    let found =
+                        track_deltas(&scores, &boundaries, &references, index, n_cross, &config);
+                    assert_eq!(found, expected, "case {case}, class {index}, {config:?}");
+                    cases += 1;
+                }
+            }
+        }
+        assert!(cases > 10_000);
+    }
 }

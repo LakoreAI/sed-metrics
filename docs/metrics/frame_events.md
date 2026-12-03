@@ -56,15 +56,19 @@ Boundaries `[0, 1, 2]` with the reference `[0.9, 1.0)` activate only the first
 frame. With scores `[0.8, 0.2]` and threshold 0.5, TP=1 and TN=1. Overlapping
 reference events do not add duplicate positives.
 
-Mapping currently uses a direct frame-by-event scan,
-$O(\text{frames} \times \text{events} \times \text{classes})$, followed by
-sorting for AP and AUROC, and `frame.events` passes the whole reference list to
-the mapping once per recording and class. This is slow on large sets. On 2,000
-clips of 10 s with 10 classes and 40 ms frames, `frame.events` took 15.3 s, while
-per-class AP and AUROC with scikit-learn took 1.5 s. Both times include label
-mapping, and `frame.events` also computes precision, recall, F1 and the micro and
-macro results. These are medians over six synthetic detector variants on an
-Apple M5, measured on 28 November 2026 with `sedmetrics` 0.1.1.
+`frame.events` groups the references by recording and class once, and each
+label mapping receives only its own group. The frames an event overlaps form a
+contiguous range, found by two binary searches and marked in a difference array,
+so mapping costs $O(E \log F + F)$ for $E$ events and $F$ frames; AP and AUROC
+then sort the scores. A test compares the labels with a scan of every frame and
+event on 3,000 pseudo-random cases.
+
+On 2,000 clips of 10 s with 10 classes and 40 ms frames, `frame.events` took
+about 0.7 s, against 1.45 s for per-class AP and AUROC with scikit-learn. Both
+times include label mapping, and `frame.events` also computes precision, recall,
+F1 and the micro and macro results. These are single runs per synthetic detector
+variant on an Apple M5 under background load, measured on 3 December 2026 with
+`sedmetrics` 0.1.3; release 0.1.1 took 15.3 s on the same inputs.
 
 Reference-label and pooled-score fixtures should be
 compared with an independent implementation; no event-to-frame parity claim is

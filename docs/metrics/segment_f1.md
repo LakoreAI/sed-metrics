@@ -176,9 +176,7 @@ F1 `2/3`.
   the divergence explicitly instead of skipping it.
 - Complexity: ranges are merged per (recording, class), then one sweep per
   recording over range boundaries; time is $O(E \log E + R \log R)$ in events and
-  ranges, memory $O(E)$. When durations are supplied, each recording's duration is
-  also found by a linear search, which adds a term quadratic in the number of
-  recordings. No dense `[segments × classes]` matrix is built, so long recordings
+  ranges, memory $O(E)$. Recording durations are looked up in a map. No dense `[segments × classes]` matrix is built, so long recordings
   stay cheap.
 
 ## Limitations

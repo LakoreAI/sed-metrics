@@ -26,6 +26,12 @@ def events(
         raise ValueError("scores must contain exactly one track per recording")
     if any(r not in recordings for r, _, _, _ in refs):
         raise ValueError("reference contains an unknown recording")
+    # Each label mapping only needs the references of its recording and class.
+    # Grouping once keeps the work linear in the number of references instead
+    # of passing the whole list for every recording and class.
+    grouped: dict[tuple[Any, Any], list[tuple[Any, Any, float, float]]] = {}
+    for ref in refs:
+        grouped.setdefault((ref[0], ref[1]), []).append(ref)
     vocab: set[int] | None = None
     labels_by_class: dict[int, list[bool]] = {}
     scores_by_class: dict[int, list[float]] = {}
@@ -39,7 +45,7 @@ def events(
         for class_id, series in columns.items():
             if len(series) != len(weights):
                 raise ValueError("score series length must match frame count")
-            labels = frame_labels(refs, recording_id, recordings[recording_id], class_id, list(boundaries))
+            labels = frame_labels(grouped.get((recording_id, class_id), []), recording_id, recordings[recording_id], class_id, list(boundaries))
             labels_by_class.setdefault(class_id, []).extend(labels)
             scores_by_class.setdefault(class_id, []).extend(series)
             weights_by_class.setdefault(class_id, []).extend(weights)

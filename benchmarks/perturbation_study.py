@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["sedmetrics==0.1.2", "numpy<2", "scipy"]
+# dependencies = ["sedmetrics==0.1.3", "numpy<2", "scipy"]
 # ///
 """How each metric reacts to one controlled error, on real annotations.
 
@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import compare_models as cm  # noqa: E402
+import common as cm  # noqa: E402
 
 THRESHOLD = 0.25  # above all background scores, below all event confidences
 BACKGROUND = (0.0, 0.2)
@@ -89,7 +89,7 @@ def main() -> None:
     parser.add_argument("--work-dir", type=Path, default=cm.HERE / "runs")
     args = parser.parse_args()
 
-    meta, _ = cm.prepare_urban_sed(args.urban_sed, "test", None)
+    meta = cm.prepare_urban_sed(args.urban_sed, "test")
     classes, durations = meta["classes"], meta["durations"]
     references = [tuple(r) for r in meta["references"]]
     recordings = dict(enumerate(durations))

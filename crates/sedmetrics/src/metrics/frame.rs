@@ -28,15 +28,29 @@ pub fn labels_from_events(
     }) {
         return Err("reference event exceeds recording duration".into());
     }
-    Ok(boundaries
-        .windows(2)
-        .map(|frame| {
-            references.iter().any(|event| {
-                event.recording_id == recording.recording_id
-                    && event.class_id == class_id
-                    && event.onset < frame[1]
-                    && frame[0] < event.offset
-            })
+    // Frame `i` is positive when `onset < boundaries[i + 1]` and
+    // `boundaries[i] < offset`. Both bounds are monotone in `i`, so each event
+    // covers a contiguous range of frames, found by binary search and marked in
+    // a difference array: O(E log F + F) instead of a scan of every pair.
+    let frames = boundaries.len() - 1;
+    let mut cover = vec![0_i64; frames + 1];
+    for event in references
+        .iter()
+        .filter(|event| event.recording_id == recording.recording_id && event.class_id == class_id)
+    {
+        let first = boundaries[1..].partition_point(|end| *end <= event.onset);
+        let last = boundaries[..frames].partition_point(|start| *start < event.offset);
+        if first < last {
+            cover[first] += 1;
+            cover[last] -= 1;
+        }
+    }
+    let mut active = 0_i64;
+    Ok(cover[..frames]
+        .iter()
+        .map(|change| {
+            active += change;
+            active > 0
         })
         .collect())
 }
@@ -133,4 +147,71 @@ pub fn frame_metrics(
         average_precision: (positives > 0.0).then_some(ap),
         auroc: (positives > 0.0 && negatives > 0.0).then_some(auc),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_match_a_scan_of_every_frame_and_event() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for case in 0..3000 {
+            let frames = 1 + (next() * 30.0) as usize;
+            let mut boundaries = vec![0.0];
+            for _ in 0..frames {
+                let step = if case % 2 == 0 {
+                    0.04
+                } else {
+                    0.01 + next() * 0.2
+                };
+                boundaries.push(boundaries.last().unwrap() + step);
+            }
+            let duration = *boundaries.last().unwrap();
+            let recording = Recording {
+                recording_id: 0,
+                duration,
+            };
+            let events: Vec<Event> = (0..(next() * 6.0) as usize)
+                .filter_map(|_| {
+                    let (onset, offset) = if next() < 0.4 {
+                        let a = (next() * frames as f64) as usize;
+                        let b = a + 1 + (next() * (frames - a) as f64) as usize;
+                        (boundaries[a], boundaries[b.min(frames)])
+                    } else {
+                        let onset = next() * duration;
+                        (onset, (onset + next() * duration * 0.4).min(duration))
+                    };
+                    (offset > onset).then_some(Event {
+                        recording_id: (next() < 0.1) as u32,
+                        class_id: (next() < 0.2) as u32,
+                        onset,
+                        offset,
+                    })
+                })
+                .collect();
+            let expected: Vec<bool> = boundaries
+                .windows(2)
+                .map(|frame| {
+                    events.iter().any(|event| {
+                        event.recording_id == 0
+                            && event.class_id == 0
+                            && event.onset < frame[1]
+                            && frame[0] < event.offset
+                    })
+                })
+                .collect();
+            let found = labels_from_events(&events, recording, 0, &boundaries);
+            // Events of recording 1 may lie past this duration; skip those cases.
+            if let Ok(found) = found {
+                assert_eq!(found, expected, "case {case}");
+            }
+        }
+    }
 }

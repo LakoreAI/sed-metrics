@@ -223,12 +223,15 @@ pub fn segment_metrics(
     let mut deletions: u64 = 0;
     let mut insertions: u64 = 0;
 
+    let durations: BTreeMap<u32, f64> = recordings
+        .unwrap_or(&[])
+        .iter()
+        .map(|recording| (recording.recording_id, recording.duration))
+        .collect();
     for (recording_id, classes) in &by_recording {
         let length = match recordings {
-            Some(recordings) => recordings
-                .iter()
-                .find(|recording| recording.recording_id == *recording_id)
-                .map(|recording| recording.duration)
+            Some(_) => *durations
+                .get(recording_id)
                 .expect("recording was validated"),
             None => classes
                 .values()

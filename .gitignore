@@ -15,6 +15,6 @@ __pycache__/
 
 .env*
 
-# Model comparison downloads and outputs; locally written papers
+# Benchmark outputs; locally written papers
 /benchmarks/runs/
 docs/papers/
