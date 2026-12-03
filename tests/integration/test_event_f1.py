@@ -154,3 +154,16 @@ def test_to_dict_is_json_safe() -> None:
     payload = json.dumps(result.to_dict(), allow_nan=False)
     assert '"f1": null' in payload
     assert json.loads(payload)["n_classes"] == 0
+
+
+def test_event_error_rate_counts_substitutions() -> None:
+    result = sm.event.f1(
+        references=[(0, 0, 0.0, 1.0)],
+        predictions=[(0, 1, 0.0, 1.0)],
+    )
+    assert result.n_substitutions == 1
+    assert result.substitution_rate == 1.0
+    assert result.deletion_rate == 0.0
+    assert result.insertion_rate == 0.0
+    assert result.error_rate == 1.0
+    assert result.classes[0].error_rate == 1.0

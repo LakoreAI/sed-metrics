@@ -37,7 +37,7 @@ def f1(
     average: str = "micro",
     recordings: Mapping[int, float] | None = None,
 ) -> EventF1Result:
-    """Compute collar-based event precision, recall and F1.
+    """Compute collar-based event precision, recall, F1 and the event error rate.
 
     A prediction matches a reference when the recording and class agree, the
     onset difference is at most ``onset_collar``, and (when ``evaluate_offset``)
@@ -68,8 +68,8 @@ def f1(
     Returns
     -------
     EventF1Result
-        Ratios, counts, per-class statistics and the configuration used.
-        Undefined ratios are ``None``.
+        Ratios, counts, substitution and error-rate statistics, per-class
+        values and the configuration used. Undefined ratios are ``None``.
 
     Examples
     --------

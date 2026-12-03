@@ -9,9 +9,24 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ._native import ClassPsds, PsdsResult, merge_psds as _merge_psds, psds as _psds
+from ._native import (
+    ClassPsds,
+    PsdsResult,
+    best_intersection_f1 as _best_intersection_f1,
+    intersection_f1 as _intersection_f1,
+    merge_psds as _merge_psds,
+    psds as _psds,
+)
 
-__all__ = ["ClassPsds", "PsdsResult", "PiPsdsResult", "psds", "pipsds"]
+__all__ = [
+    "ClassPsds",
+    "PsdsResult",
+    "PiPsdsResult",
+    "best_fscore",
+    "fscore",
+    "psds",
+    "pipsds",
+]
 
 ScoreSeries = Mapping[Any, Sequence[float]]
 """``{class: per-frame scores}`` for one recording."""
@@ -143,9 +158,26 @@ def psds(
     >>> result.psds > 0.5
     True
     """
+    return _psds(
+        _score_tracks(scores),
+        references,
+        dict(recordings),
+        dtc_threshold=dtc_threshold,
+        gtc_threshold=gtc_threshold,
+        cttc_threshold=cttc_threshold,
+        alpha_ct=alpha_ct,
+        alpha_st=alpha_st,
+        max_efpr=max_efpr,
+        time_decimals=time_decimals,
+        unit=unit,
+    )
+
+
+def _score_tracks(
+    scores: Mapping[Any, tuple[Sequence[float], ScoreSeries]],
+) -> list[tuple[int, list[int], list[float], list[float]]]:
     tracks: list[tuple[int, list[int], list[float], list[float]]] = []
-    for recording_id, payload in scores.items():
-        boundaries, columns = payload
+    for recording_id, (boundaries, columns) in scores.items():
         class_ids = list(columns)
         series = [columns[class_id] for class_id in class_ids]
         lengths = {len(values) for values in series}
@@ -163,17 +195,61 @@ def psds(
                 flat,
             )
         )
+    return tracks
 
-    return _psds(
-        tracks,
+
+def fscore(
+    references: Iterable[Any],
+    scores: Mapping[Any, tuple[Sequence[float], ScoreSeries]],
+    *,
+    recordings: Mapping[Any, float],
+    threshold: float,
+    dtc_threshold: float = 0.7,
+    gtc_threshold: float = 0.7,
+    time_decimals: int = 6,
+) -> dict[str, Any]:
+    """Intersection-based F1 at one decision threshold.
+
+    Detections are maximal runs of frames whose score is at least
+    ``threshold``. A detection that fails DTC is a false positive; a reference
+    is a true positive when DTC-relevant detections cover ``gtc_threshold`` of
+    its length. References of one class that overlap or touch are merged first,
+    as in :func:`psds`.
+
+    Returns a dict with pooled counts and ratios, ``macro_f1`` (mean of the
+    defined per-class values), ``threshold``, ``classes`` and ``config``.
+    """
+    return _intersection_f1(
+        _score_tracks(scores),
+        references,
+        dict(recordings),
+        float(threshold),
+        dtc_threshold=dtc_threshold,
+        gtc_threshold=gtc_threshold,
+        time_decimals=time_decimals,
+    )
+
+
+def best_fscore(
+    references: Iterable[Any],
+    scores: Mapping[Any, tuple[Sequence[float], ScoreSeries]],
+    *,
+    recordings: Mapping[Any, float],
+    dtc_threshold: float = 0.7,
+    gtc_threshold: float = 0.7,
+    time_decimals: int = 6,
+) -> dict[str, Any]:
+    """Best intersection-based F1 over the distinct scores.
+
+    The threshold is chosen to maximise the mean of the defined per-class F1
+    values. Returns the same fields as :func:`fscore`, including the chosen
+    ``threshold``.
+    """
+    return _best_intersection_f1(
+        _score_tracks(scores),
         references,
         dict(recordings),
         dtc_threshold=dtc_threshold,
         gtc_threshold=gtc_threshold,
-        cttc_threshold=cttc_threshold,
-        alpha_ct=alpha_ct,
-        alpha_st=alpha_st,
-        max_efpr=max_efpr,
         time_decimals=time_decimals,
-        unit=unit,
     )

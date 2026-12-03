@@ -65,11 +65,14 @@ impl CollarConfig {
     }
 }
 
-/// Whether `prediction` is eligible for `reference` under `config`.
-pub fn is_eligible(reference: &Event, prediction: &Event, config: &CollarConfig) -> bool {
-    if reference.recording_id != prediction.recording_id
-        || reference.class_id != prediction.class_id
-    {
+/// Whether `prediction` is eligible for `reference` under `config`, ignoring
+/// the class. Used to count substitutions after per-class matching.
+pub fn is_eligible_ignoring_class(
+    reference: &Event,
+    prediction: &Event,
+    config: &CollarConfig,
+) -> bool {
+    if reference.recording_id != prediction.recording_id {
         return false;
     }
     if (prediction.onset - reference.onset).abs() > config.onset_collar {
@@ -82,6 +85,14 @@ pub fn is_eligible(reference: &Event, prediction: &Event, config: &CollarConfig)
         }
     }
     true
+}
+
+/// Whether `prediction` is eligible for `reference` under `config`.
+pub fn is_eligible(reference: &Event, prediction: &Event, config: &CollarConfig) -> bool {
+    if reference.class_id != prediction.class_id {
+        return false;
+    }
+    is_eligible_ignoring_class(reference, prediction, config)
 }
 
 /// Maximum-cardinality one-to-one matching within one recording and class.

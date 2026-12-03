@@ -1,6 +1,6 @@
 ---
 title: "Segment-based F1 and error rate for SED"
-description: "Definition and formulas of segment-based precision, recall, F1 and the substitution, deletion and insertion error rate."
+description: "Definition and formulas of segment-based precision, recall, F1, the substitution, deletion and insertion error rate, and segment AP/AUROC."
 faq:
   - q: "What segment length should I use?"
     a: "The default is 1 s, as in sed_eval-style DCASE results. Other work uses 0.5 s or 0.1 s, so report the value."
@@ -133,7 +133,32 @@ Every rate and ratio is `None` when its denominator is zero: no reference
 segments means no recall and no error rate; no predicted segments means no
 precision. F1 is `0` when exactly one side is empty and `None` when both are.
 
-## 5. Defaults and profiles
+## 5. Segment AP and AUROC
+
+`segment.ap_auroc(references, scores, recordings=..., segment_length=1.0)`
+labels each segment as active or inactive exactly as §2, takes the maximum
+frame score over the frames that overlap the segment, and ranks all segments
+over all recordings. It returns per-class `average_precision` and `auroc`, a
+pooled `micro` value and a `macro` mean over the classes where the value is
+defined.
+
+A segment score is the maximum over the frames whose intervals overlap it, so a
+short high-confidence frame inside a segment sets the segment score. The labels
+come from the segment grid: a segment is positive when any reference event of
+that class overlaps it. This follows the segment-based
+ranking measures of `sed_scores_eval` 0.0.4, and parity is tested.
+
+```python
+from sedmetrics import segment
+
+scores = {0: ([0.0, 1.0, 2.0, 3.0], {0: [0.1, 0.9, 0.0]})}
+result = segment.ap_auroc(
+    [(0, 0, 1.0, 2.0)], scores, recordings={0: 3.0}
+)
+print(result["macro"]["average_precision"])  # 1.0
+```
+
+## 6. Defaults and profiles
 
 Defaults are `segment_length = 1.0` s and `average = "micro"`, matching the
 `sed_eval`-style overall result used for DCASE segment-based scores. The segment
@@ -144,7 +169,7 @@ length is a profile parameter, not a universal constant: DCASE 2013-2016 used
 an explicit length is passed; this implementation uses recording durations when
 they are supplied and reproduces the `sed_eval` default otherwise.
 
-## 6. Hand-computed example
+## 7. Hand-computed example
 
 `L = 1 s`, duration 10 s.
 
@@ -162,7 +187,7 @@ class 1 reference `{3}`, class 1 prediction `{3,4}`.
 Class 0: precision 1, recall 0.75, F1 `6/7`. Class 1: precision 0.5, recall 1,
 F1 `2/3`.
 
-## 7. Verification and complexity
+## 8. Verification and complexity
 
 - Parity: `tests/parity/test_segment_f1_sed_eval.py` compares TP/FP/FN, active
   reference/predicted segments, S/D/I and all rates against

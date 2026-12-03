@@ -152,7 +152,7 @@ Add the Rust crate to `Cargo.toml`:
 
 ```toml
 [dependencies]
-sedmetrics = "0.1.3"
+sedmetrics = "0.2.0"
 ```
 
 The crate exposes typed events, configurations, results, and validation errors.

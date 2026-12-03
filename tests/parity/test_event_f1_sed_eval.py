@@ -115,8 +115,14 @@ def assert_parity(
     # subtracts them from Nfp/Nfn; our counts follow the classification
     # convention (FP = Nsys - Ntp, FN = Nref - Ntp) and report no Nsubs.
     substitutions = int(reference.overall["Nsubs"])
+    assert ours.n_substitutions == substitutions, "Nsubs"
     assert ours.n_insertions == int(reference.overall["Nfp"]) + substitutions, "Nfp"
     assert ours.n_deletions == int(reference.overall["Nfn"]) + substitutions, "Nfn"
+    rates = reference.overall_error_rate()
+    _compare_ratio(ours.error_rate, rates["error_rate"], "error_rate")
+    _compare_ratio(ours.substitution_rate, rates["substitution_rate"], "substitution_rate")
+    _compare_ratio(ours.deletion_rate, rates["deletion_rate"], "deletion_rate")
+    _compare_ratio(ours.insertion_rate, rates["insertion_rate"], "insertion_rate")
 
     scores = reference.overall_f_measure()
     _compare_ratio(ours.precision, scores["precision"], "precision")

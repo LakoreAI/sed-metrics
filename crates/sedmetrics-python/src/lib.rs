@@ -57,6 +57,9 @@ pub struct ClassEventF1Py {
     /// F1 from counts, or `None` when all counts are zero.
     #[pyo3(get)]
     pub f1: Option<f64>,
+    /// `(n_insertions + n_deletions) / n_reference`, or `None`.
+    #[pyo3(get)]
+    pub error_rate: Option<f64>,
     /// Mean absolute onset error over matched pairs, in seconds.
     #[pyo3(get)]
     pub mean_onset_error: Option<f64>,
@@ -79,6 +82,7 @@ impl ClassEventF1Py {
         dict.set_item("precision", self.precision)?;
         dict.set_item("recall", self.recall)?;
         dict.set_item("f1", self.f1)?;
+        dict.set_item("error_rate", self.error_rate)?;
         dict.set_item("mean_onset_error", self.mean_onset_error)?;
         dict.set_item("mean_offset_error", self.mean_offset_error)?;
         Ok(dict.into())
@@ -117,6 +121,9 @@ pub struct EventF1ResultPy {
     /// Total deletions.
     #[pyo3(get)]
     pub n_deletions: u64,
+    /// Reference/prediction pairs that overlap in time but differ in class.
+    #[pyo3(get)]
+    pub n_substitutions: u64,
     /// Precision under the configured averaging, or `None` when undefined.
     #[pyo3(get)]
     pub precision: Option<f64>,
@@ -126,6 +133,18 @@ pub struct EventF1ResultPy {
     /// F1 under the configured averaging, or `None` when undefined.
     #[pyo3(get)]
     pub f1: Option<f64>,
+    /// Substitutions divided by the number of references.
+    #[pyo3(get)]
+    pub substitution_rate: Option<f64>,
+    /// Deletions divided by the number of references.
+    #[pyo3(get)]
+    pub deletion_rate: Option<f64>,
+    /// Insertions divided by the number of references.
+    #[pyo3(get)]
+    pub insertion_rate: Option<f64>,
+    /// `(substitutions + deletions + insertions) / n_reference`.
+    #[pyo3(get)]
+    pub error_rate: Option<f64>,
     /// Mean absolute onset error over matched pairs, in seconds.
     #[pyo3(get)]
     pub mean_onset_error: Option<f64>,
@@ -170,9 +189,14 @@ impl EventF1ResultPy {
         dict.set_item("n_correct", self.n_correct)?;
         dict.set_item("n_insertions", self.n_insertions)?;
         dict.set_item("n_deletions", self.n_deletions)?;
+        dict.set_item("n_substitutions", self.n_substitutions)?;
         dict.set_item("precision", self.precision)?;
         dict.set_item("recall", self.recall)?;
         dict.set_item("f1", self.f1)?;
+        dict.set_item("substitution_rate", self.substitution_rate)?;
+        dict.set_item("deletion_rate", self.deletion_rate)?;
+        dict.set_item("insertion_rate", self.insertion_rate)?;
+        dict.set_item("error_rate", self.error_rate)?;
         dict.set_item("mean_onset_error", self.mean_onset_error)?;
         dict.set_item("mean_offset_error", self.mean_offset_error)?;
         dict.set_item("n_classes", self.n_classes)?;
@@ -460,6 +484,7 @@ fn convert_class(class: ClassEventF1) -> ClassEventF1Py {
         precision: class.precision,
         recall: class.recall,
         f1: class.f1,
+        error_rate: class.error_rate,
         mean_onset_error: class.mean_onset_error,
         mean_offset_error: class.mean_offset_error,
     }
@@ -473,9 +498,14 @@ fn convert_result(result: EventF1Result) -> EventF1ResultPy {
         n_correct: result.n_correct,
         n_insertions: result.n_insertions,
         n_deletions: result.n_deletions,
+        n_substitutions: result.n_substitutions,
         precision: result.precision,
         recall: result.recall,
         f1: result.f1,
+        substitution_rate: result.substitution_rate,
+        deletion_rate: result.deletion_rate,
+        insertion_rate: result.insertion_rate,
+        error_rate: result.error_rate,
         mean_onset_error: result.mean_onset_error,
         mean_offset_error: result.mean_offset_error,
         n_classes: result.n_classes,
@@ -832,6 +862,128 @@ fn psds(
     })
 }
 
+fn intersection_f1_dict(
+    py: Python<'_>,
+    result: sedmetrics::IntersectionF1Result,
+) -> PyResult<Py<PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("n_reference", result.n_reference)?;
+    dict.set_item("n_true_positive", result.n_true_positive)?;
+    dict.set_item("n_false_positive", result.n_false_positive)?;
+    dict.set_item("n_false_negative", result.n_false_negative)?;
+    dict.set_item("precision", result.precision)?;
+    dict.set_item("recall", result.recall)?;
+    dict.set_item("f1", result.f1)?;
+    dict.set_item("macro_f1", result.macro_f1)?;
+    dict.set_item("threshold", result.threshold)?;
+    let classes = PyList::empty(py);
+    for class in result.classes {
+        let item = PyDict::new(py);
+        item.set_item("class_id", class.class_id)?;
+        item.set_item("n_reference", class.n_reference)?;
+        item.set_item("n_true_positive", class.n_true_positive)?;
+        item.set_item("n_false_positive", class.n_false_positive)?;
+        item.set_item("n_false_negative", class.n_false_negative)?;
+        item.set_item("precision", class.precision)?;
+        item.set_item("recall", class.recall)?;
+        item.set_item("f1", class.f1)?;
+        classes.append(item)?;
+    }
+    dict.set_item("classes", classes)?;
+    let config = PyDict::new(py);
+    config.set_item("dtc_threshold", result.config.dtc_threshold)?;
+    config.set_item("gtc_threshold", result.config.gtc_threshold)?;
+    config.set_item("time_decimals", result.config.time_decimals)?;
+    dict.set_item("config", config)?;
+    Ok(dict.into())
+}
+
+fn f1_tracks(tracks: Vec<ScoreTrackInput>) -> Vec<ScoreTrack> {
+    tracks
+        .into_iter()
+        .map(|(recording_id, class_ids, boundaries, scores)| ScoreTrack {
+            recording_id,
+            class_ids,
+            boundaries,
+            scores: scores.into_iter().map(|score| score as f32).collect(),
+        })
+        .collect()
+}
+
+/// Intersection-based F1 at one decision threshold.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    tracks,
+    references,
+    recordings,
+    threshold,
+    *,
+    dtc_threshold=0.7,
+    gtc_threshold=0.7,
+    time_decimals=6,
+))]
+fn intersection_f1(
+    py: Python<'_>,
+    tracks: Vec<ScoreTrackInput>,
+    references: &Bound<'_, PyAny>,
+    recordings: HashMap<u32, f64>,
+    threshold: f64,
+    dtc_threshold: f64,
+    gtc_threshold: f64,
+    time_decimals: u32,
+) -> PyResult<Py<PyDict>> {
+    let references = extract_events(references, "references")?;
+    let recordings = extract_recordings(Some(recordings)).expect("recordings supplied");
+    let config = sedmetrics::IntersectionF1Config {
+        dtc_threshold,
+        gtc_threshold,
+        time_decimals,
+    };
+    let result = sedmetrics::intersection_f1(
+        &references,
+        &f1_tracks(tracks),
+        &recordings,
+        threshold,
+        &config,
+    )
+    .map_err(to_py_err)?;
+    intersection_f1_dict(py, result)
+}
+
+/// Best intersection-based F1 over the distinct scores.
+#[pyfunction]
+#[pyo3(signature = (
+    tracks,
+    references,
+    recordings,
+    *,
+    dtc_threshold=0.7,
+    gtc_threshold=0.7,
+    time_decimals=6,
+))]
+fn best_intersection_f1(
+    py: Python<'_>,
+    tracks: Vec<ScoreTrackInput>,
+    references: &Bound<'_, PyAny>,
+    recordings: HashMap<u32, f64>,
+    dtc_threshold: f64,
+    gtc_threshold: f64,
+    time_decimals: u32,
+) -> PyResult<Py<PyDict>> {
+    let references = extract_events(references, "references")?;
+    let recordings = extract_recordings(Some(recordings)).expect("recordings supplied");
+    let config = sedmetrics::IntersectionF1Config {
+        dtc_threshold,
+        gtc_threshold,
+        time_decimals,
+    };
+    let result =
+        sedmetrics::best_intersection_f1(&references, &f1_tracks(tracks), &recordings, &config)
+            .map_err(to_py_err)?;
+    intersection_f1_dict(py, result)
+}
+
 /// Evaluate collar-based event precision, recall and F1.
 ///
 /// Parameters
@@ -915,6 +1067,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(event_f1, module)?)?;
     module.add_function(wrap_pyfunction!(segment_f1, module)?)?;
     module.add_function(wrap_pyfunction!(psds, module)?)?;
+    module.add_function(wrap_pyfunction!(intersection_f1, module)?)?;
+    module.add_function(wrap_pyfunction!(best_intersection_f1, module)?)?;
     module.add_function(wrap_pyfunction!(frame_binary, module)?)?;
     module.add_function(wrap_pyfunction!(brier_score, module)?)?;
     module.add_function(wrap_pyfunction!(frame_labels, module)?)?;

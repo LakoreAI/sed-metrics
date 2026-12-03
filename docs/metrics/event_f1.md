@@ -1,6 +1,6 @@
 ---
 title: "Event-based F1 with collars for SED"
-description: "Definition, formulas, matching policy and penalties of collar-based event precision, recall and F1 for sound event detection."
+description: "Definition, formulas, matching policy and penalties of collar-based event precision, recall, F1 and the event-based error rate for sound event detection."
 faq:
   - q: "What collar does event F1 use by default?"
     a: "0.2 s on the onset. On the offset, the larger of 0.2 s and 20% of the reference duration."
@@ -159,7 +159,35 @@ Undefined results are `None` (JSON `null`), never `NaN` and never silently zero:
 
 Units: ratios are dimensionless; localization errors are seconds.
 
-## 5. Defaults and profiles
+## 5. Event-based error rate
+
+The result also reports the event-based error rate used by `sed_eval`. After the
+per-class matching, leftover references and leftover predictions that fall
+within the same onset and offset tolerances are paired in input order and
+counted as substitutions $N_{\text{sub}}$. With the raw unmatched counts
+$N_{\text{ins}}^{\text{raw}} = N_{\text{pred}} - N_{\text{tp}}$ and
+$N_{\text{del}}^{\text{raw}} = N_{\text{ref}} - N_{\text{tp}}$, the adjusted
+counts are
+
+$$
+N_{\text{ins}} = N_{\text{ins}}^{\text{raw}} - N_{\text{sub}}, \qquad
+N_{\text{del}} = N_{\text{del}}^{\text{raw}} - N_{\text{sub}},
+$$
+
+and the error rate is
+
+$$
+ER = \frac{N_{\text{sub}} + N_{\text{ins}} + N_{\text{del}}}{N_{\text{ref}}}.
+$$
+
+The fields are `n_substitutions`, `substitution_rate`, `deletion_rate`,
+`insertion_rate` and `error_rate`. Each class also carries an `error_rate`
+computed from its insertions and deletions only; a substitution changes the
+class, so it is not charged to one class. F1 keeps the raw classification
+convention and is not adjusted by substitutions, as in `sed_eval`. The overall
+`n_insertions` and `n_deletions` fields stay raw for the same reason.
+
+## 6. Defaults and profiles
 
 The defaults form the `dcase2016` profile: `onset_collar = 0.2`,
 `offset_collar = 0.2`, `offset_ratio = 0.2`, `evaluate_offset = True`, and
@@ -179,7 +207,7 @@ macro averaging, so callers should pass the profile they intend to reproduce.
 `evaluate_offset=False` implements an onset-only protocol and must be labelled
 as such in reports.
 
-## 6. Hand-computed example
+## 7. Hand-computed example
 
 References `[(0,0,0.0,1.0), (0,0,2.0,3.0), (0,0,4.0,5.0)]`, predictions
 `[(0,0,0.0,1.0), (0,0,2.0,3.0), (0,0,7.0,8.0)]`, collars `0.2 / 0.2 / 0.2`:
@@ -193,7 +221,7 @@ among 10 references and class 1 holding 1 match among 10 predictions, each
 class has `F1 = 2/11`, so macro `F1 = 2/11 ≈ 0.182`, while macro precision and
 macro recall are both `0.55` and their harmonic mean is `0.55`.
 
-## 7. Related implementations, verification and complexity
+## 8. Related implementations, verification and complexity
 
 - References: `sed_eval` 0.2.1 event-based metrics with
   `event_matching_type="optimal"` (Hopcroft–Karp maximum-cardinality matching),
@@ -234,9 +262,11 @@ macro recall are both `0.55` and their harmonic mean is `0.55`.
 
 - Maximum-cardinality matching does not minimise localization error, and no
   per-class onset/offset-constrained matching is offered.
-- No substitution (`Nsubs`) statistic and no error rate; insertion/deletion
-  counts follow the FP/FN convention described in §7, which differs from
-  `sed_eval`'s event-based reporting.
+- Substitutions are paired greedily in input order, as in `sed_eval`; when
+  several maximum-cardinality matchings exist, the matched pairs and therefore
+  the substitution count can differ from `sed_eval`. The raw insertion and
+  deletion fields keep the FP/FN convention described in §8; only the error
+  rate uses the adjusted counts.
 - Only one matching policy is implemented; intersection-based metrics (PSDS)
   will need a different one and must not reuse this matcher.
 - No support yet for confidence values, class names, score tracks or recording

@@ -62,10 +62,12 @@ and all three events as missed. In 1 s segments the same output is perfect.
 
 | You have | You can compute | Read |
 | --- | --- | --- |
-| Reference and predicted events | Collar-based event F1 | [Event F1](https://lakoreai.github.io/sed-metrics/metrics/event_f1/) |
+| Reference and predicted events | Collar-based event F1 and event-based error rate | [Event F1](https://lakoreai.github.io/sed-metrics/metrics/event_f1/) |
 | Reference and predicted events | Segment F1 and substitution, deletion and insertion error rate | [Segment metrics](https://lakoreai.github.io/sed-metrics/metrics/segment_f1/) |
 | Frame scores | Precision, recall, F1, average precision, AUROC | [Frame metrics](https://lakoreai.github.io/sed-metrics/metrics/frame_events/) |
+| Score tracks | Segment-based average precision and AUROC | [Segment metrics](https://lakoreai.github.io/sed-metrics/metrics/segment_f1/) |
 | Score tracks | PSDS1, PSDS2 and custom profiles | [PSDS](https://lakoreai.github.io/sed-metrics/metrics/psds/) |
+| Score tracks | Intersection-based F1 at a decision threshold | [PSDS](https://lakoreai.github.io/sed-metrics/metrics/psds/) |
 | Several processed score tracks | piPSDS | [piPSDS](https://lakoreai.github.io/sed-metrics/metrics/pipsds/) |
 | Probabilities | Brier score, with binary or soft targets | [Brier score](https://lakoreai.github.io/sed-metrics/metrics/brier/) |
 | Timestamped alert logs | Deadline recall, AUDR, false alerts per hour (experimental) | [Streaming protocol](https://lakoreai.github.io/sed-metrics/streaming-protocol/) |
@@ -79,8 +81,9 @@ parquet needs the optional extra: `pip install "sedmetrics[data]"`.
 
 - Input is checked strictly. Malformed events raise an error, and an undefined
   ratio is returned as `None`, never as `NaN` or a silent zero.
-- Selected fixtures are compared with `sed_eval` 0.2.1 (event and segment),
-  `sed_scores_eval` 0.0.4 (PSDS and piPSDS) and scikit-learn (frame and Brier).
+- Selected fixtures are compared with `sed_eval` 0.2.1 (event, segment and
+  event error rate), `sed_scores_eval` 0.0.4 (PSDS, piPSDS, segment AP/AUROC and
+  intersection-based F1) and scikit-learn (frame and Brier).
   There is no parity evidence for `psds_eval`, and the fixtures do not cover
   every possible input.
 - Each metric has a written specification. Where the code currently differs from
@@ -95,7 +98,7 @@ or detect sounds, and it has no diagnostics or post-processing tools yet.
 
 ```toml
 [dependencies]
-sedmetrics = "0.1.3"
+sedmetrics = "0.2.0"
 ```
 
 The crate has typed events, configurations, results and validation errors. It

@@ -59,12 +59,14 @@ Rust crate, both named `sedmetrics`. Choose your language.
 
     | Function in `sedmetrics` | Evaluates | Arguments |
     | --- | --- | --- |
-    | `event.f1` | Collar-based event F1 | `references`, `predictions` |
+    | `event.f1` | Collar-based event F1 and event-based error rate | `references`, `predictions` |
     | `segment.f1` | Segment F1 and error rate | `references`, `predictions` |
+    | `segment.ap_auroc` | Segment-based AP and AUROC | `references`, `scores`, `recordings` |
     | `frame.evaluate` | Aligned binary labels and scores | `labels`, `scores`, `threshold` |
     | `frame.events` | Score tracks against events, by class | `references`, `scores`, `recordings`, `threshold` |
     | `frame.brier` | Aligned probabilities and soft targets | `targets`, `probabilities` |
     | `psds.psds` | PSDS from score tracks | `references`, `scores`, `recordings` |
+    | `psds.fscore` | Intersection-based F1 at a threshold | `references`, `scores`, `recordings`, `threshold` |
     | `psds.pipsds` | piPSDS from named processed tracks | `references`, `processed_scores`, `recordings` |
     | `experimental.streaming.evaluate` | CREATE alert logs | `references`, `alerts`, `recordings`, `class_ids`, `matching_window`, `deadlines`, `horizon`, `clock` |
     | `report.evaluate` | A JSON-compatible report of event and segment metrics, plus PSDS when `scores=` is supplied | `dataset`, `predictions` |
@@ -89,7 +91,7 @@ Rust crate, both named `sedmetrics`. Choose your language.
 
     ```toml
     [dependencies]
-    sedmetrics = "0.1.3"
+    sedmetrics = "0.2.0"
     ```
 
     The crate has no third-party dependencies, does no file input or output and

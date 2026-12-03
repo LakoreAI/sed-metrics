@@ -16,7 +16,9 @@ pub use metrics::event::{Averaging, ClassEventF1, EventF1Config, EventF1Result, 
 pub use metrics::frame::{FrameResult, frame_metrics, labels_from_events};
 pub use metrics::probability::{BrierResult, brier};
 pub use metrics::psds::{
-    ClassPsds, PsdsConfig, PsdsResult, ScoreTrack, TimeUnit, merge_postprocessings, psds,
+    ClassIntersectionF1, ClassPsds, IntersectionF1Config, IntersectionF1Result, PsdsConfig,
+    PsdsResult, ScoreTrack, TimeUnit, best_intersection_f1, intersection_f1, merge_postprocessings,
+    psds,
 };
 pub use metrics::segment::{ClassSegmentMetrics, SegmentConfig, SegmentResult, segment_metrics};
 pub use metrics::streaming::{CreateAlert, StreamingResult, evaluate_streaming};

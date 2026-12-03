@@ -1,6 +1,6 @@
 ---
 title: "PSDS: polyphonic sound detection score"
-description: "PSDS formulas, DTC, GTC and cross-trigger criteria, PSDS1 and PSDS2 profiles, penalties and parity with sed_scores_eval."
+description: "PSDS formulas, DTC, GTC and cross-trigger criteria, PSDS1 and PSDS2 profiles, intersection-based F1, penalties and parity with sed_scores_eval."
 faq:
   - q: "What is the difference between PSDS1 and PSDS2?"
     a: "PSDS1 requires 70% on both overlap criteria and has no cross-trigger term. PSDS2 requires 10%, counts cross-triggers from 30% overlap and weights them by 0.5."
@@ -222,7 +222,36 @@ Around this family of operating points:
 This is the intersection-based formulation: no IoU, no one-to-one assignment,
 and a detection can be "relevant" while contributing to several references.
 
-## 3. Matching, thresholds and ties
+## 3. Intersection-based F1
+
+At a decision threshold $\tau$, the detections are the maximal runs of frames
+with score at least $\tau$. A detection that fails DTC is a false positive. A
+reference is a true positive when DTC-relevant detections cover
+$\rho_{\text{GTC}}$ of its length; a reference that does not pass is a false
+negative. With $TP$, $FP$ and $FN$ counted over merged references,
+
+$$
+P = \frac{TP}{TP+FP}, \qquad R = \frac{TP}{TP+FN}, \qquad
+F_1 = \frac{2\,TP}{2\,TP+FP+FN}.
+$$
+
+`psds.fscore(references, scores, recordings=..., threshold=...)` returns pooled
+counts and ratios, the mean of the defined per-class F1 (`macro_f1`), per-class
+values, the threshold and the criteria. References of one class that overlap or
+touch are merged first, as in PSDS. An empty system gives 0.0 rather than
+`None`, matching `sed_scores_eval`.
+
+```python
+from sedmetrics import psds
+
+scores = {0: ([0.0, 1.0, 2.0, 3.0], {0: [0.0, 0.9, 0.0]})}
+result = psds.fscore(
+    [(0, 0, 1.0, 2.0)], scores, recordings={0: 3.0}, threshold=0.5
+)
+print(result["f1"])  # 1.0
+```
+
+## 4. Matching, thresholds and ties
 
 - There is no matching step and no tie-breaking assignment. DTC is a per
   detection inequality on the summed intersection; GTC is a per reference
@@ -237,7 +266,7 @@ and a detection can be "relevant" while contributing to several references.
 - The "no detection" operating point (all statistics zero) is always present as
   a synthetic `+inf` threshold.
 
-## 4. Aggregation, units and undefined values
+## 5. Aggregation, units and undefined values
 
 - Macro over classes with equal weight; `alpha_st` subtracts the across-class
   standard deviation (PSDS2/DCASE use 1.0). There is no micro variant.
@@ -249,7 +278,7 @@ and a detection can be "relevant" while contributing to several references.
 - `PSDS` is in `[0, 1]` for a valid configuration. Empty per-class frontiers
   (possible only with a degenerate `max_efpr`) contribute 0.
 
-## 5. Defaults and profiles
+## 6. Defaults and profiles
 
 The defaults are the PSDS1 profile, with the DCASE 2023/2024 settings:
 
@@ -265,7 +294,7 @@ not compute DCASE PSDS1. Parity tests here pass every parameter explicitly.
 `cttc_threshold` must be set exactly when `alpha_ct > 0`; the implementation
 rejects the mismatched combinations that `sed_scores_eval` also rejects.
 
-## 6. Hand-computed example
+## 7. Hand-computed example
 
 One recording, 4 s, one class, 1 s frames, scores `[0.1, 0.9, 0.1, 0.9]`,
 reference `[1.0, 2.0)`, `dtc = gtc = 0.5`, `alpha_st = 0`, unit seconds,
@@ -285,7 +314,7 @@ Note that the second threshold produces no true positive: the criterion rewards
 a detection whose intersection with references covers half of the detection
 length, not half of the reference.
 
-## 7. Verification and complexity
+## 8. Verification and complexity
 
 - Parity: `tests/parity/test_psds_sed_scores_eval.py` compares against
   `sed_scores_eval.intersection_based.psds` 0.0.4 on synthetic multi-clip score

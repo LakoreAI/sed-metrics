@@ -975,6 +975,465 @@ pub fn psds(
     })
 }
 
+/// Configuration for intersection-based F1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IntersectionF1Config {
+    /// DTC threshold on the detection length.
+    pub dtc_threshold: f64,
+    /// GTC threshold on the reference length.
+    pub gtc_threshold: f64,
+    /// Decimal places used when rounding criterion sums.
+    pub time_decimals: u32,
+}
+
+impl Default for IntersectionF1Config {
+    /// PSDS1 criteria: 0.7 on both sides.
+    fn default() -> Self {
+        Self {
+            dtc_threshold: 0.7,
+            gtc_threshold: 0.7,
+            time_decimals: 6,
+        }
+    }
+}
+
+impl IntersectionF1Config {
+    /// Validate the two fractions.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        for (field, value) in [
+            ("dtc_threshold", self.dtc_threshold),
+            ("gtc_threshold", self.gtc_threshold),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(ValidationError::InvalidParameter { field, value });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Per-class intersection-based F1 statistics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassIntersectionF1 {
+    /// Class identifier.
+    pub class_id: u32,
+    /// Number of merged references.
+    pub n_reference: u64,
+    /// References that satisfy GTC.
+    pub n_true_positive: u64,
+    /// Detections that fail DTC.
+    pub n_false_positive: u64,
+    /// References that do not satisfy GTC.
+    pub n_false_negative: u64,
+    /// `TP / (TP + FP)`, `None` without detections.
+    pub precision: Option<f64>,
+    /// `TP / n_reference`, `None` without references.
+    pub recall: Option<f64>,
+    /// Harmonic mean of precision and recall.
+    pub f1: Option<f64>,
+}
+
+/// Intersection-based F1 at one decision threshold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IntersectionF1Result {
+    /// References pooled over classes.
+    pub n_reference: u64,
+    /// True positives pooled over classes.
+    pub n_true_positive: u64,
+    /// False positives pooled over classes.
+    pub n_false_positive: u64,
+    /// False negatives pooled over classes.
+    pub n_false_negative: u64,
+    /// Micro precision.
+    pub precision: Option<f64>,
+    /// Micro recall.
+    pub recall: Option<f64>,
+    /// Micro F1.
+    pub f1: Option<f64>,
+    /// Mean of the defined per-class F1 values.
+    pub macro_f1: Option<f64>,
+    /// Decision threshold.
+    pub threshold: f64,
+    /// Per-class statistics, sorted by class id.
+    pub classes: Vec<ClassIntersectionF1>,
+    /// Criteria used.
+    pub config: IntersectionF1Config,
+}
+
+struct PreparedF1 {
+    classes: Vec<u32>,
+    class_index: BTreeMap<u32, usize>,
+    indexed: BTreeMap<u32, RecordingReferences>,
+    reference_count: Vec<u64>,
+}
+
+fn prepare_f1(
+    references: &[Event],
+    tracks: &[ScoreTrack],
+    recordings: &[Recording],
+) -> Result<PreparedF1, ValidationError> {
+    validate_recordings(recordings)?;
+    validate_events(references, Some(recordings))?;
+
+    let durations: BTreeMap<u32, f64> = recordings
+        .iter()
+        .map(|recording| (recording.recording_id, recording.duration))
+        .collect();
+
+    let mut seen_recordings = BTreeSet::new();
+    for track in tracks {
+        if !seen_recordings.insert(track.recording_id) {
+            return Err(ValidationError::DuplicateScoreTrack {
+                recording_id: track.recording_id,
+            });
+        }
+        if !durations.contains_key(&track.recording_id) {
+            return Err(ValidationError::UnknownRecording {
+                recording_id: track.recording_id,
+                class_id: 0,
+            });
+        }
+        if track.class_ids.is_empty() {
+            return Err(ValidationError::InvalidScoreTrack {
+                recording_id: track.recording_id,
+                reason: "no class columns",
+            });
+        }
+        let mut unique_classes = BTreeSet::new();
+        for class_id in &track.class_ids {
+            if !unique_classes.insert(*class_id) {
+                return Err(ValidationError::InvalidScoreTrack {
+                    recording_id: track.recording_id,
+                    reason: "duplicate class column",
+                });
+            }
+        }
+        if track.boundaries.len() < 2 {
+            return Err(ValidationError::InvalidScoreTrack {
+                recording_id: track.recording_id,
+                reason: "fewer than two frame boundaries",
+            });
+        }
+        for pair in track.boundaries.windows(2) {
+            if !(pair[0].is_finite() && pair[1].is_finite()) || pair[1] <= pair[0] {
+                return Err(ValidationError::InvalidScoreTrack {
+                    recording_id: track.recording_id,
+                    reason: "frame boundaries must increase",
+                });
+            }
+        }
+        let duration = durations[&track.recording_id];
+        if track.boundaries[0] != 0.0 || *track.boundaries.last().unwrap() != duration {
+            return Err(ValidationError::InvalidScoreTrack {
+                recording_id: track.recording_id,
+                reason: "score boundaries must cover the entire recording from zero to duration",
+            });
+        }
+        let expected = track.n_frames() * track.class_ids.len();
+        if track.scores.len() != expected {
+            return Err(ValidationError::InvalidScoreTrack {
+                recording_id: track.recording_id,
+                reason: "score matrix has the wrong number of values",
+            });
+        }
+        if track.scores.iter().any(|score| !score.is_finite()) {
+            return Err(ValidationError::InvalidScoreTrack {
+                recording_id: track.recording_id,
+                reason: "non-finite score",
+            });
+        }
+    }
+
+    let score_classes: BTreeSet<u32> = tracks
+        .iter()
+        .flat_map(|track| track.class_ids.iter().copied())
+        .collect();
+    let reference_classes: BTreeSet<u32> = references.iter().map(|event| event.class_id).collect();
+    if score_classes != reference_classes {
+        return Err(ValidationError::ClassVocabularyMismatch);
+    }
+    for recording_id in durations.keys() {
+        if !seen_recordings.contains(recording_id) {
+            return Err(ValidationError::InvalidScoreTrack {
+                recording_id: *recording_id,
+                reason: "missing score track",
+            });
+        }
+    }
+    for track in tracks {
+        if track.class_ids.iter().copied().collect::<BTreeSet<_>>() != score_classes {
+            return Err(ValidationError::InvalidScoreTrack {
+                recording_id: track.recording_id,
+                reason: "score track must contain every evaluated class",
+            });
+        }
+    }
+
+    let classes: Vec<u32> = score_classes.iter().copied().collect();
+    let class_index: BTreeMap<u32, usize> = classes
+        .iter()
+        .enumerate()
+        .map(|(index, class_id)| (*class_id, index))
+        .collect();
+
+    let mut references_by_recording: BTreeMap<u32, Vec<Vec<(f64, f64)>>> = BTreeMap::new();
+    let mut reference_count = vec![0_u64; classes.len()];
+    for event in references {
+        let index = class_index[&event.class_id];
+        references_by_recording
+            .entry(event.recording_id)
+            .or_insert_with(|| vec![Vec::new(); classes.len()])[index]
+            .push((event.onset, event.offset));
+    }
+    for per_class in references_by_recording.values_mut() {
+        for (index, intervals) in per_class.iter_mut().enumerate() {
+            merge_connected(intervals);
+            reference_count[index] += intervals.len() as u64;
+        }
+    }
+
+    let indexed = references_by_recording
+        .into_iter()
+        .map(|(recording_id, by_class)| (recording_id, RecordingReferences::new(by_class)))
+        .collect();
+
+    Ok(PreparedF1 {
+        classes,
+        class_index,
+        indexed,
+        reference_count,
+    })
+}
+
+fn f1_counts(
+    track: &ScoreTrack,
+    column: usize,
+    references: &[Vec<(f64, f64)>],
+    class_index: usize,
+    threshold: f64,
+    config: &IntersectionF1Config,
+) -> (u64, u64) {
+    let frames = track.n_frames();
+    let n_classes = track.class_ids.len();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut start: Option<usize> = None;
+    for frame in 0..frames {
+        let active = track.scores[frame * n_classes + column] as f64 >= threshold;
+        match (active, start) {
+            (true, None) => start = Some(frame),
+            (false, Some(run_start)) => {
+                runs.push((run_start, frame));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(run_start) = start {
+        runs.push((run_start, frames));
+    }
+    let spans: Vec<(f64, f64)> = runs
+        .iter()
+        .map(|(start, end)| (track.boundaries[*start], track.boundaries[*end]))
+        .collect();
+    let relevant: Vec<bool> = spans
+        .iter()
+        .map(|span| {
+            let covered: f64 = references[class_index]
+                .iter()
+                .map(|reference| intersection(*span, *reference))
+                .sum();
+            meets(
+                covered,
+                config.dtc_threshold,
+                span.1 - span.0,
+                config.time_decimals,
+            )
+        })
+        .collect();
+    let mut true_positive = 0_u64;
+    for reference in &references[class_index] {
+        let covered: f64 = spans
+            .iter()
+            .zip(&relevant)
+            .filter(|(_, relevant)| **relevant)
+            .map(|(span, _)| intersection(*span, *reference))
+            .sum();
+        if meets(
+            covered,
+            config.gtc_threshold,
+            reference.1 - reference.0,
+            config.time_decimals,
+        ) {
+            true_positive += 1;
+        }
+    }
+    let false_positive = relevant.iter().filter(|relevant| !**relevant).count() as u64;
+    (true_positive, false_positive)
+}
+
+fn f1_at(
+    prepared: &PreparedF1,
+    tracks: &[ScoreTrack],
+    threshold: f64,
+    config: &IntersectionF1Config,
+) -> IntersectionF1Result {
+    let mut true_positive = vec![0_u64; prepared.classes.len()];
+    let mut false_positive = vec![0_u64; prepared.classes.len()];
+    let no_references = vec![Vec::new(); prepared.classes.len()];
+    for track in tracks {
+        let references = prepared
+            .indexed
+            .get(&track.recording_id)
+            .map(|references| &references.by_class)
+            .unwrap_or(&no_references);
+        for (column, class_id) in track.class_ids.iter().enumerate() {
+            let index = prepared.class_index[class_id];
+            let (tp, fp) = f1_counts(track, column, references, index, threshold, config);
+            true_positive[index] += tp;
+            false_positive[index] += fp;
+        }
+    }
+
+    let classes: Vec<ClassIntersectionF1> = prepared
+        .classes
+        .iter()
+        .enumerate()
+        .map(|(index, class_id)| {
+            let tp = true_positive[index];
+            let fp = false_positive[index];
+            let n_reference = prepared.reference_count[index];
+            let fn_ = n_reference.saturating_sub(tp);
+            let precision = if tp + fp > 0 {
+                Some(tp as f64 / (tp + fp) as f64)
+            } else {
+                Some(0.0)
+            };
+            let recall = if n_reference > 0 {
+                Some(tp as f64 / n_reference as f64)
+            } else {
+                Some(0.0)
+            };
+            let f1 = match (precision, recall) {
+                (Some(precision), Some(recall)) if precision + recall > 0.0 => {
+                    Some(2.0 * precision * recall / (precision + recall))
+                }
+                _ => Some(0.0),
+            };
+            ClassIntersectionF1 {
+                class_id: *class_id,
+                n_reference,
+                n_true_positive: tp,
+                n_false_positive: fp,
+                n_false_negative: fn_,
+                precision,
+                recall,
+                f1,
+            }
+        })
+        .collect();
+
+    let n_reference: u64 = classes.iter().map(|class| class.n_reference).sum();
+    let n_true_positive: u64 = classes.iter().map(|class| class.n_true_positive).sum();
+    let n_false_positive: u64 = classes.iter().map(|class| class.n_false_positive).sum();
+    let n_false_negative: u64 = classes.iter().map(|class| class.n_false_negative).sum();
+    let precision = if n_true_positive + n_false_positive > 0 {
+        Some(n_true_positive as f64 / (n_true_positive + n_false_positive) as f64)
+    } else {
+        Some(0.0)
+    };
+    let recall = if n_reference > 0 {
+        Some(n_true_positive as f64 / n_reference as f64)
+    } else {
+        Some(0.0)
+    };
+    let f1 = match (precision, recall) {
+        (Some(precision), Some(recall)) if precision + recall > 0.0 => {
+            Some(2.0 * precision * recall / (precision + recall))
+        }
+        _ => Some(0.0),
+    };
+    let macro_f1 = if classes.is_empty() {
+        None
+    } else {
+        Some(
+            classes
+                .iter()
+                .map(|class| class.f1.unwrap_or(0.0))
+                .sum::<f64>()
+                / classes.len() as f64,
+        )
+    };
+
+    IntersectionF1Result {
+        n_reference,
+        n_true_positive,
+        n_false_positive,
+        n_false_negative,
+        precision,
+        recall,
+        f1,
+        macro_f1,
+        threshold,
+        classes,
+        config: *config,
+    }
+}
+
+/// Intersection-based F1 at one decision threshold.
+pub fn intersection_f1(
+    references: &[Event],
+    tracks: &[ScoreTrack],
+    recordings: &[Recording],
+    threshold: f64,
+    config: &IntersectionF1Config,
+) -> Result<IntersectionF1Result, ValidationError> {
+    config.validate()?;
+    if !threshold.is_finite() {
+        return Err(ValidationError::InvalidParameter {
+            field: "threshold",
+            value: threshold,
+        });
+    }
+    let prepared = prepare_f1(references, tracks, recordings)?;
+    Ok(f1_at(&prepared, tracks, threshold, config))
+}
+
+/// Best intersection-based F1 over the distinct scores.
+///
+/// The threshold is chosen to maximise the mean of the defined per-class F1
+/// values, matching the macro-averaged best F-score of `sed_scores_eval`.
+pub fn best_intersection_f1(
+    references: &[Event],
+    tracks: &[ScoreTrack],
+    recordings: &[Recording],
+    config: &IntersectionF1Config,
+) -> Result<IntersectionF1Result, ValidationError> {
+    config.validate()?;
+    let prepared = prepare_f1(references, tracks, recordings)?;
+    let mut thresholds: Vec<f64> = tracks
+        .iter()
+        .flat_map(|track| track.scores.iter().map(|score| *score as f64))
+        .collect();
+    thresholds.sort_by(|left, right| left.total_cmp(right));
+    thresholds.dedup();
+    if thresholds.is_empty() {
+        return Ok(f1_at(&prepared, tracks, f64::INFINITY, config));
+    }
+    let mut best = f1_at(&prepared, tracks, thresholds[0], config);
+    for threshold in thresholds.into_iter().skip(1) {
+        let current = f1_at(&prepared, tracks, threshold, config);
+        let better = match (current.macro_f1, best.macro_f1) {
+            (Some(current), Some(best)) => current > best,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if better {
+            best = current;
+        }
+    }
+    Ok(best)
+}
+
 #[cfg(test)]
 mod tests {
     //! The sweep against the direct method: evaluate every distinct score

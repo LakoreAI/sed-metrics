@@ -18,9 +18,12 @@ list of final events, and an alert log contain different information.
 | Question | Start with | Important setting |
 | --- | --- | --- |
 | Are estimated event boundaries close to the annotations? | [Event F1](metrics/event_f1.md) | Onset and offset collars |
+| How many substitutions, deletions and insertions are there? | [Event F1](metrics/event_f1.md) | Same collars; event error rate |
 | Is the class active in a fixed time block? | [Segment metrics](metrics/segment_f1.md) | Segment length and averaging |
+| How well do scores rank whole segments? | [Segment metrics](metrics/segment_f1.md) | Segment length; segment AP/AUROC |
 | How well do scores rank activity on a known grid? | [Frame metrics](metrics/frame_events.md) | Label mapping and frame weighting |
 | How does detection vary across thresholds? | [PSDS](metrics/psds.md) | Intersection criteria and false-positive range |
+| What F1 do the intersection criteria give at one threshold? | [PSDS](metrics/psds.md) | DTC/GTC and decision threshold |
 | How does an envelope vary across supplied processing choices? | [piPSDS](metrics/pipsds.md) | The set of processed tracks |
 | Are predicted probabilities close to target probabilities? | [Brier score](metrics/brier.md) | Meaning of soft targets |
 | When did an alert arrive? | [Streaming metrics](streaming-protocol.md) | Clock, matching window, and observation period |

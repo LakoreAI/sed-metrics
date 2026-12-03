@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::matching::{CollarConfig, maximum_matching};
+use crate::matching::{CollarConfig, is_eligible_ignoring_class, maximum_matching};
 use crate::types::{Event, Recording};
 use crate::validation::{ValidationError, validate_events, validate_recordings};
 
@@ -75,6 +75,8 @@ pub struct ClassEventF1 {
     pub recall: Option<f64>,
     /// Harmonic-mean style F1 from counts, `None` when all counts are zero.
     pub f1: Option<f64>,
+    /// `(n_insertions + n_deletions) / n_reference`, `None` without references.
+    pub error_rate: Option<f64>,
     /// Mean absolute onset error over matched pairs, seconds.
     pub mean_onset_error: Option<f64>,
     /// Mean absolute offset error over matched pairs, seconds.
@@ -96,12 +98,22 @@ pub struct EventF1Result {
     pub n_insertions: u64,
     /// Total deletions.
     pub n_deletions: u64,
+    /// Reference/prediction pairs that overlap in time but differ in class.
+    pub n_substitutions: u64,
     /// Precision under the configured averaging; `None` when undefined.
     pub precision: Option<f64>,
     /// Recall under the configured averaging; `None` when undefined.
     pub recall: Option<f64>,
     /// F1 under the configured averaging; `None` when undefined.
     pub f1: Option<f64>,
+    /// Substitutions divided by the number of references.
+    pub substitution_rate: Option<f64>,
+    /// Deletions divided by the number of references.
+    pub deletion_rate: Option<f64>,
+    /// Insertions divided by the number of references.
+    pub insertion_rate: Option<f64>,
+    /// `(substitutions + deletions + insertions) / n_reference`.
+    pub error_rate: Option<f64>,
     /// Mean absolute onset error over all matched pairs, seconds.
     pub mean_onset_error: Option<f64>,
     /// Mean absolute offset error over all matched pairs, seconds.
@@ -113,6 +125,9 @@ pub struct EventF1Result {
     /// Configuration used, echoed for auditability.
     pub config: EventF1Config,
 }
+
+type IndexedEvent = (usize, Event);
+type EventGroup = (Vec<IndexedEvent>, Vec<IndexedEvent>);
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Tally {
@@ -199,14 +214,6 @@ where
     ratio_f64(sum, count)
 }
 
-fn sort_events(events: &mut [Event]) {
-    events.sort_by(|left, right| {
-        left.onset
-            .total_cmp(&right.onset)
-            .then(left.offset.total_cmp(&right.offset))
-    });
-}
-
 /// Compute collar-based event precision, recall and F1.
 ///
 /// One-to-one maximum-cardinality matching is computed independently per
@@ -237,40 +244,95 @@ pub fn event_f1(
     validate_events(references, recordings)?;
     validate_events(predictions, recordings)?;
 
-    let mut groups: BTreeMap<(u32, u32), (Vec<Event>, Vec<Event>)> = BTreeMap::new();
-    for event in references {
+    // Keep the input index so that substitution pairing follows input order.
+    let mut groups: BTreeMap<(u32, u32), EventGroup> = BTreeMap::new();
+    for (index, event) in references.iter().enumerate() {
         groups
             .entry((event.recording_id, event.class_id))
             .or_default()
             .0
-            .push(*event);
+            .push((index, *event));
     }
-    for event in predictions {
+    for (index, event) in predictions.iter().enumerate() {
         groups
             .entry((event.recording_id, event.class_id))
             .or_default()
             .1
-            .push(*event);
+            .push((index, *event));
     }
 
     let mut per_class: BTreeMap<u32, Tally> = BTreeMap::new();
-    for ((_recording_id, class_id), (mut group_references, mut group_predictions)) in groups {
-        sort_events(&mut group_references);
-        sort_events(&mut group_predictions);
+    let mut leftovers: BTreeMap<u32, EventGroup> = BTreeMap::new();
+
+    for ((recording_id, class_id), (mut group_references, mut group_predictions)) in groups {
+        group_references.sort_by(|left, right| {
+            left.1
+                .onset
+                .total_cmp(&right.1.onset)
+                .then(left.1.offset.total_cmp(&right.1.offset))
+        });
+        group_predictions.sort_by(|left, right| {
+            left.1
+                .onset
+                .total_cmp(&right.1.onset)
+                .then(left.1.offset.total_cmp(&right.1.offset))
+        });
+
+        let reference_events: Vec<Event> =
+            group_references.iter().map(|(_, event)| *event).collect();
+        let prediction_events: Vec<Event> =
+            group_predictions.iter().map(|(_, event)| *event).collect();
 
         let tally = per_class.entry(class_id).or_default();
-        tally.reference += group_references.len() as u64;
-        tally.predicted += group_predictions.len() as u64;
+        tally.reference += reference_events.len() as u64;
+        tally.predicted += prediction_events.len() as u64;
 
-        let pairs = maximum_matching(&group_references, &group_predictions, &config.collar);
-        let tally = per_class
-            .get_mut(&class_id)
-            .expect("class entry was inserted above");
+        let pairs = maximum_matching(&reference_events, &prediction_events, &config.collar);
+        let mut reference_matched = vec![false; reference_events.len()];
+        let mut prediction_matched = vec![false; prediction_events.len()];
         for (reference_index, prediction_index) in pairs {
+            reference_matched[reference_index] = true;
+            prediction_matched[prediction_index] = true;
+            let tally = per_class
+                .get_mut(&class_id)
+                .expect("class entry was inserted above");
             tally.add_match(
-                &group_references[reference_index],
-                &group_predictions[prediction_index],
+                &reference_events[reference_index],
+                &prediction_events[prediction_index],
             );
+        }
+
+        let entry = leftovers.entry(recording_id).or_default();
+        for (position, (input_index, event)) in group_references.iter().enumerate() {
+            if !reference_matched[position] {
+                entry.0.push((*input_index, *event));
+            }
+        }
+        for (position, (input_index, event)) in group_predictions.iter().enumerate() {
+            if !prediction_matched[position] {
+                entry.1.push((*input_index, *event));
+            }
+        }
+    }
+
+    // sed_eval counts a leftover reference and a leftover prediction that fall
+    // within the time tolerances as one substitution, even when their classes
+    // differ. The classes of matched pairs already agree.
+    let mut substitutions = 0_u64;
+    for (_, (mut references_left, mut predictions_left)) in leftovers {
+        references_left.sort_by_key(|(index, _)| *index);
+        predictions_left.sort_by_key(|(index, _)| *index);
+        let mut used = vec![false; predictions_left.len()];
+        for (_, reference) in &references_left {
+            for (position, (_, prediction)) in predictions_left.iter().enumerate() {
+                if !used[position]
+                    && is_eligible_ignoring_class(reference, prediction, &config.collar)
+                {
+                    used[position] = true;
+                    substitutions += 1;
+                    break;
+                }
+            }
         }
     }
 
@@ -291,6 +353,7 @@ pub fn event_f1(
             precision: tally.precision(),
             recall: tally.recall(),
             f1: tally.f1(),
+            error_rate: ratio(tally.insertions() + tally.deletions(), tally.reference),
             mean_onset_error: tally.mean_onset_error(),
             mean_offset_error: tally.mean_offset_error(),
         })
@@ -305,6 +368,9 @@ pub fn event_f1(
         ),
     };
 
+    let insertions = total.insertions().saturating_sub(substitutions);
+    let deletions = total.deletions().saturating_sub(substitutions);
+
     Ok(EventF1Result {
         average: config.average,
         n_reference: total.reference,
@@ -312,9 +378,14 @@ pub fn event_f1(
         n_correct: total.correct,
         n_insertions: total.insertions(),
         n_deletions: total.deletions(),
+        n_substitutions: substitutions,
         precision,
         recall,
         f1,
+        substitution_rate: ratio(substitutions, total.reference),
+        deletion_rate: ratio(deletions, total.reference),
+        insertion_rate: ratio(insertions, total.reference),
+        error_rate: ratio(substitutions + deletions + insertions, total.reference),
         mean_onset_error: total.mean_onset_error(),
         mean_offset_error: total.mean_offset_error(),
         n_classes: classes.len() as u64,

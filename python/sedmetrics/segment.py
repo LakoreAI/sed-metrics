@@ -8,9 +8,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Protocol, Union
 
-from ._native import ClassSegmentMetrics, SegmentResult, segment_f1 as _segment_f1
+from ._native import ClassSegmentMetrics, SegmentResult, frame_binary, segment_f1 as _segment_f1
+from .dataset import _unpack
 
-__all__ = ["ClassSegmentMetrics", "SegmentResult", "f1"]
+__all__ = ["ClassSegmentMetrics", "SegmentResult", "ap_auroc", "f1"]
 
 
 class EventRecord(Protocol):
@@ -86,3 +87,144 @@ def f1(
         average=average,
         recordings=None if recordings is None else dict(recordings),
     )
+
+
+def ap_auroc(
+    references: Iterable[EventInput],
+    scores: Mapping[int, tuple[Sequence[float], Mapping[int, Sequence[float]]]],
+    *,
+    recordings: Mapping[int, float],
+    segment_length: float = 1.0,
+) -> dict[str, Any]:
+    """Segment-based average precision and AUROC from score tracks.
+
+    Each segment is one binary sample per class: it is positive when a reference
+    event of that class overlaps it, and its score is the maximum frame score
+    over the frames that overlap it. The values are ranked over all segments and
+    recordings, per class, pooled over classes (micro) and averaged over classes
+    (macro). This follows the segment-based ranking measures of
+    ``sed_scores_eval``.
+
+    Parameters
+    ----------
+    references:
+        Events in the same spellings as :func:`sedmetrics.event.f1`.
+    scores:
+        ``{recording_id: (boundaries, {class_id: per_frame_scores})}``. Frame
+        ``i`` covers ``[boundaries[i], boundaries[i+1])``. Every evaluated
+        recording needs a track spanning zero to its duration.
+    recordings:
+        ``{recording_id: duration_seconds}``.
+    segment_length:
+        Segment length in seconds (default 1.0).
+
+    Returns
+    -------
+    dict
+        ``classes`` maps class id to ``average_precision`` and ``auroc``;
+        ``micro`` pools segments over classes and ``macro`` averages the defined
+        class values. Undefined values are ``None``.
+    """
+    from math import ceil, isfinite
+
+    if not isfinite(segment_length) or segment_length <= 0:
+        raise ValueError("segment_length must be finite and positive")
+    if not recordings or set(scores) != set(recordings):
+        raise ValueError("scores must contain exactly one track per recording")
+
+    refs = [_unpack(event, index) for index, event in enumerate(references)]
+    if any(recording not in recordings for recording, _, _, _ in refs):
+        raise ValueError("reference contains an unknown recording")
+
+    grouped: dict[tuple[Any, Any], list[tuple[Any, Any, float, float]]] = {}
+    for ref in refs:
+        grouped.setdefault((ref[0], ref[1]), []).append(ref)
+
+    vocabulary: set[int] | None = None
+    labels_by_class: dict[int, list[bool]] = {}
+    scores_by_class: dict[int, list[float]] = {}
+    for recording_id, (boundaries, columns) in scores.items():
+        classes = set(columns)
+        if not classes or (vocabulary is not None and classes != vocabulary):
+            raise ValueError("every track must contain the same nonempty class vocabulary")
+        vocabulary = classes
+        duration = recordings[recording_id]
+        if len(boundaries) < 2 or boundaries[0] != 0.0 or boundaries[-1] != duration:
+            raise ValueError("boundaries must span zero to the recording duration")
+        if any(not isfinite(b) or a >= b for a, b in zip(boundaries, boundaries[1:])):
+            raise ValueError("boundaries must strictly increase")
+        frame_count = len(boundaries) - 1
+        if any(len(series) != frame_count for series in columns.values()):
+            raise ValueError("score series length must match frame count")
+        segment_count = ceil(duration / segment_length)
+        for class_id, series in columns.items():
+            events = grouped.get((recording_id, class_id), [])
+            labels: list[bool] = []
+            values: list[float] = []
+            for segment in range(segment_count):
+                start = segment * segment_length
+                end = start + segment_length
+                labels.append(any(onset < end and offset > start for _, _, onset, offset in events))
+                first = _bisect_right(boundaries, start) - 1
+                last = _bisect_left(boundaries, end) - 1
+                if first < 0:
+                    first = 0
+                if last >= frame_count:
+                    last = frame_count - 1
+                values.append(max(series[first:last + 1]) if first <= last else 0.0)
+            labels_by_class.setdefault(class_id, []).extend(labels)
+            scores_by_class.setdefault(class_id, []).extend(values)
+
+    if vocabulary is None:
+        raise ValueError("scores must not be empty")
+    if any(class_id not in vocabulary for _, class_id, _, _ in refs):
+        raise ValueError("reference contains a class absent from the score vocabulary")
+
+    names = ("average_precision", "auroc")
+    classes = {}
+    for class_id in sorted(vocabulary):
+        result = frame_binary(
+            labels_by_class[class_id],
+            scores_by_class[class_id],
+            [1.0] * len(labels_by_class[class_id]),
+            0.5,
+        )
+        classes[class_id] = {name: result[name] for name in names}
+    labels = [value for class_id in sorted(vocabulary) for value in labels_by_class[class_id]]
+    values = [value for class_id in sorted(vocabulary) for value in scores_by_class[class_id]]
+    micro = frame_binary(labels, values, [1.0] * len(labels), 0.5)
+    macro = {}
+    for name in names:
+        defined = [result[name] for result in classes.values() if result[name] is not None]
+        macro[name] = sum(defined) / len(defined) if defined else None
+    return {
+        "classes": classes,
+        "micro": {name: micro[name] for name in names},
+        "macro": macro,
+        "segment_length": segment_length,
+        "specification": "segment_ranking/1",
+    }
+
+
+def _bisect_left(values: Sequence[float], target: float) -> int:
+    """Index of the first value >= target."""
+    low, high = 0, len(values)
+    while low < high:
+        middle = (low + high) // 2
+        if values[middle] < target:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+def _bisect_right(values: Sequence[float], target: float) -> int:
+    """Index of the first value > target."""
+    low, high = 0, len(values)
+    while low < high:
+        middle = (low + high) // 2
+        if values[middle] <= target:
+            low = middle + 1
+        else:
+            high = middle
+    return low

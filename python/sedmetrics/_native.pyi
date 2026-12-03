@@ -11,6 +11,7 @@ class ClassEventF1:
     precision: float | None
     recall: float | None
     f1: float | None
+    error_rate: float | None
     mean_onset_error: float | None
     mean_offset_error: float | None
     def to_dict(self) -> dict[str, Any]: ...
@@ -23,9 +24,14 @@ class EventF1Result:
     n_correct: int
     n_insertions: int
     n_deletions: int
+    n_substitutions: int
     precision: float | None
     recall: float | None
     f1: float | None
+    substitution_rate: float | None
+    deletion_rate: float | None
+    insertion_rate: float | None
+    error_rate: float | None
     mean_onset_error: float | None
     mean_offset_error: float | None
     n_classes: int
@@ -113,6 +119,27 @@ def psds(
     time_decimals: int = 6,
     unit: str = "hour",
 ) -> PsdsResult: ...
+
+def intersection_f1(
+    tracks: list[tuple[int, list[int], list[float], list[float]]],
+    references: Iterable[Any],
+    recordings: Mapping[int, float],
+    threshold: float,
+    *,
+    dtc_threshold: float = 0.7,
+    gtc_threshold: float = 0.7,
+    time_decimals: int = 6,
+) -> dict[str, Any]: ...
+
+def best_intersection_f1(
+    tracks: list[tuple[int, list[int], list[float], list[float]]],
+    references: Iterable[Any],
+    recordings: Mapping[int, float],
+    *,
+    dtc_threshold: float = 0.7,
+    gtc_threshold: float = 0.7,
+    time_decimals: int = 6,
+) -> dict[str, Any]: ...
 
 def segment_f1(
     references: Iterable[Any],

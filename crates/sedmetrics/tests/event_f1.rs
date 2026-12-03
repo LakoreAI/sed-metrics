@@ -458,3 +458,20 @@ fn matching_cardinality_matches_a_brute_force_oracle() {
         assert_eq!(used_predictions.len(), pairs.len());
     }
 }
+
+#[test]
+fn substitution_error_rate_follows_the_event_convention() {
+    let references = [event(0, 0, 0.0, 1.0), event(0, 1, 2.0, 3.0)];
+    let predictions = [event(0, 0, 0.0, 1.0), event(0, 0, 2.0, 3.0)];
+
+    let result = run(&references, &predictions, &config(0.2, 0.2, 0.2));
+
+    assert_eq!(result.n_correct, 1);
+    assert_eq!(result.n_substitutions, 1);
+    assert_eq!(result.n_insertions, 1);
+    assert_eq!(result.n_deletions, 1);
+    assert_close(result.substitution_rate, 0.5, "substitution rate");
+    assert_close(result.deletion_rate, 0.0, "deletion rate");
+    assert_close(result.insertion_rate, 0.0, "insertion rate");
+    assert_close(result.error_rate, 0.5, "error rate");
+}
