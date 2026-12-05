@@ -233,6 +233,9 @@ macro recall are both `0.55` and their harmonic mean is `0.55`.
   (638 events, 10 classes) and 60 AudioSet strong clips (625 events, 86
   classes). Counts agree exactly; ratios agree to `1e-12`. The parity
   dependency is a test-only extra, never a runtime dependency.
+- `sed_scores_eval` 0.0.4 rounds each collar excess to 6 decimals, so a pair
+  that sits exactly on a collar but misses it by a floating-point error counts
+  there and not here or in `sed_eval`. Times on a 0.1 s grid hit this often.
 - One intentional reporting difference: `sed_eval` counts leftover
   reference/system pairs that satisfy the collars but disagree on class as
   substitutions (`Nsubs`) and subtracts them from its `Nfp`/`Nfn`. This

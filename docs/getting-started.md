@@ -5,16 +5,17 @@ faq:
   - q: "Which Python versions does SEDMetrics support?"
     a: "CPython 3.10 to 3.13."
   - q: "Do I need a Rust compiler?"
-    a: "Not on macOS with Apple silicon, where PyPI has a prebuilt wheel. Other platforms build from source, which needs Rust 1.85 or newer."
+    a: "Not on Linux x86_64 or aarch64 with glibc, Windows x86_64 or macOS with Apple silicon, where PyPI has a prebuilt wheel. Other platforms build from source, which needs Rust 1.85 or newer."
 ---
 
 # Getting started with SEDMetrics
 
 SEDMetrics is a Python and Rust library that scores sound event detection output. Install it, pass reference and predicted events to `SEDMetrics.eval`, and read the metric together with the counts behind it.
 
-SEDMetrics requires Python 3.10 or newer. PyPI has a prebuilt wheel for macOS on
-Apple silicon. On other platforms pip builds the package from source, which needs
-Rust 1.85 or newer.
+SEDMetrics requires Python 3.10 or newer. PyPI has prebuilt wheels for Linux
+(x86_64 and aarch64, glibc 2.17 or newer), Windows x86_64 and macOS on Apple
+silicon. On other platforms pip builds the package from source, which needs Rust
+1.85 or newer.
 
 ## Install with pip
 
@@ -22,7 +23,7 @@ Rust 1.85 or newer.
 python -m pip install sedmetrics
 ```
 
-If you are not on macOS with Apple silicon, install Rust first, for example with
+On a platform without a prebuilt wheel, install Rust first, for example with
 [rustup](https://rustup.rs). The same command then compiles the package.
 
 The AudioSet Strong parquet adapter needs an optional dependency:
@@ -39,7 +40,7 @@ Source builds need Rust 1.85 or newer.
 git clone https://github.com/LakoreAI/sed-metrics.git
 cd sed-metrics
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
 python -m pip install maturin
 maturin develop --release
 ```
@@ -152,7 +153,7 @@ Add the Rust crate to `Cargo.toml`:
 
 ```toml
 [dependencies]
-sedmetrics = "0.2.0"
+sedmetrics = "0.2.1"
 ```
 
 The crate exposes typed events, configurations, results, and validation errors.

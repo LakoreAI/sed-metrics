@@ -1,6 +1,6 @@
 # Metric checks
 
-Three scripts that check the metric algorithms: their values against the
+Four scripts that check the metric algorithms: their values against the
 reference toolkits, how they react to controlled errors, and what they cost.
 Each declares its own dependencies, so [`uv`](https://docs.astral.sh/uv/) can run
 it directly; `common.py` holds the shared helpers. Outputs go to
@@ -11,6 +11,7 @@ every score track is built from annotations or drawn at random.
 | --- | --- |
 | `perturbation_study.py` | Scores synthetic detectors that each contain one error |
 | `check_parity.py` | Compares scores and running times with `sed_eval`, `sed_scores_eval` and scikit-learn |
+| `measure_error.py` | Measures the difference from `sed_eval`, `sed_scores_eval`, `psds_eval` and scikit-learn, metric by metric |
 | `psds_scaling.py` | Times PSDS and measures peak memory as the class count grows |
 
 To measure a local build instead of the published package, run a script with a
@@ -32,6 +33,28 @@ uv run benchmarks/check_parity.py \
 
 `--repeats` times every variant several times; the compared values come from the
 first run, and a repeated run that gives different values stops the script.
+
+## Differences from other libraries
+
+```bash
+uv run benchmarks/measure_error.py --output benchmarks/runs/results/errors.json \
+  --scores benchmarks/runs/scores/synthetic-urban-sed-test
+```
+
+It scores random cases, one set with millisecond times and one on a 0.1 s grid,
+and optionally the saved score tracks. For each metric and reference library it
+reports the mean and largest absolute difference. Three differences are expected:
+
+- On the 0.1 s grid, collar event scores differ from `sed_scores_eval`, which
+  rounds collar excesses to 6 decimals. A row with a 1 ns slack on the collars
+  shows the effect of removing that rounding difference.
+- Segment AUROC differs from `sed_scores_eval` 0.0.4, which re-sorts its ROC
+  points with an unstable sort. The scikit-learn row is the independent check.
+- `psds_eval` only sees the operating points it is given. With one per distinct
+  score it can be compared exactly; with 50 thresholds the difference is the
+  cost of the approximation. The random clips are dense enough that the point
+  with every frame active passes the PSDS2 criteria, so missing that one point
+  moves PSDS2 a lot there.
 
 ## PSDS cost against the number of classes
 

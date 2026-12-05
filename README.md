@@ -98,7 +98,7 @@ or detect sounds, and it has no diagnostics or post-processing tools yet.
 
 ```toml
 [dependencies]
-sedmetrics = "0.2.0"
+sedmetrics = "0.2.1"
 ```
 
 The crate has typed events, configurations, results and validation errors. It
@@ -120,17 +120,17 @@ A source distribution from PyPI also needs a Rust compiler.
 
 ## Supported platforms
 
-PyPI has one prebuilt wheel, for macOS arm64. It uses the `abi3-py310` stable
-ABI, so the same file serves CPython 3.10 to 3.13. On other platforms pip builds
-the source distribution, which needs Rust 1.85 or newer.
+PyPI has prebuilt wheels for Linux, Windows and macOS, so `pip install
+sedmetrics` needs no Rust compiler on the platforms below. The wheels use the
+`abi3-py310` stable ABI: one file per platform serves CPython 3.10 and newer.
 
 | Platform | Install from PyPI | Testing |
 | --- | --- | --- |
-| macOS arm64 | Prebuilt wheel | Built and tested by CI |
-| Linux x86_64 | Builds from source | Built and tested by CI |
-| Windows x86_64 | Builds from source | Built and tested by CI |
-| Linux aarch64 | Builds from source | Installed once in a container, no CI job |
-| 32-bit targets, musl Linux | Not supported | Not tested |
+| Linux x86_64, glibc 2.17 or newer | Prebuilt wheel | Wheel tested on Python 3.10 and 3.13 |
+| Linux aarch64, glibc 2.17 or newer | Prebuilt wheel | Wheel tested on Python 3.10 and 3.13 |
+| Windows x86_64 | Prebuilt wheel | Wheel tested on Python 3.10 and 3.13 |
+| macOS arm64 | Prebuilt wheel | Wheel tested on Python 3.10 and 3.13 |
+| Other targets (Intel macOS, musl Linux, Windows on Arm) | Builds from source, needs Rust 1.85 or newer | Not tested |
 
 ## Contributing
 

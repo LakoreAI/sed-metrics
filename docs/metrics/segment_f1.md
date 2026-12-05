@@ -146,7 +146,17 @@ A segment score is the maximum over the frames whose intervals overlap it, so a
 short high-confidence frame inside a segment sets the segment score. The labels
 come from the segment grid: a segment is positive when any reference event of
 that class overlaps it. This follows the segment-based
-ranking measures of `sed_scores_eval` 0.0.4, and parity is tested.
+ranking measures of `sed_scores_eval` 0.0.4, and parity is tested on a small
+fixture.
+
+!!! note "AUROC can differ from `sed_scores_eval` 0.0.4"
+
+    `sed_scores_eval` 0.0.4 sorts the ROC points a second time with NumPy's
+    default sort, which is not stable. Above 16 points, entries with the same
+    false-positive rate can change places and the area comes out too small, by
+    up to about 0.05 on the random cases of `benchmarks/measure_error.py`.
+    `sedmetrics` agrees with scikit-learn's `roc_auc_score` on the same
+    segments. Average precision agrees with both.
 
 ```python
 from sedmetrics import segment

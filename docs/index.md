@@ -12,7 +12,7 @@ faq:
   - q: "What happens to undefined values?"
     a: "An undefined ratio is returned as None, never as NaN or a silent zero."
   - q: "Which platforms are tested?"
-    a: "macOS arm64 and Linux x86_64 are the first tier. CI also runs a Windows job. Python 3.10 to 3.13 are supported."
+    a: "Wheels for Linux x86_64 and aarch64, Windows x86_64 and macOS arm64 are each tested on Python 3.10 and 3.13."
 ---
 
 # SEDMetrics: sound event detection evaluation

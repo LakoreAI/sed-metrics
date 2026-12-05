@@ -2,7 +2,7 @@
 # /// script
 # requires-python = "==3.12.*"
 # dependencies = [
-#   "sedmetrics==0.1.3",
+#   "sedmetrics==0.2.1",
 #   "sed_scores_eval==0.0.4",
 #   "numpy==1.26.4",
 #   "pandas==2.3.3",
