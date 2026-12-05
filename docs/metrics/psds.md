@@ -321,6 +321,11 @@ length, not half of the reference.
   matrices: PSDS1-style thresholds, CTTC with `alpha_ct = 0.5`, `alpha_st = 0`
   and `1`, quantized scores with plateaus, and per-class curves compared
   elementwise to `1e-12`. Scalar agreement is `1e-9`.
+- `psds_eval` 0.5.3 is compared by `benchmarks/measure_error.py`, not by the
+  test suite. Given one operating point per distinct score, its PSDS agrees to
+  `1e-9` on random cases once criteria that sit exactly on a threshold are
+  allowed for: `psds_eval` does not round the criterion sums. With 50 fixed
+  thresholds it only approximates the curve.
 - The oracle requires NumPy/SciPy/pandas with writable buffers
   (`pandas < 3`); the parity extra pins them. Tests are skipped when the oracle
   environment is unavailable.

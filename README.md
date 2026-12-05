@@ -83,9 +83,13 @@ parquet needs the optional extra: `pip install "sedmetrics[data]"`.
   ratio is returned as `None`, never as `NaN` or a silent zero.
 - Selected fixtures are compared with `sed_eval` 0.2.1 (event, segment and
   event error rate), `sed_scores_eval` 0.0.4 (PSDS, piPSDS, segment AP/AUROC and
-  intersection-based F1) and scikit-learn (frame and Brier).
-  There is no parity evidence for `psds_eval`, and the fixtures do not cover
-  every possible input.
+  intersection-based F1) and scikit-learn (frame and Brier). The fixtures do not
+  cover every possible input.
+- `benchmarks/measure_error.py` measures the differences on random inputs,
+  `psds_eval` 0.5.3 included. The known differences come from collar and
+  criterion rounding, from the number of thresholds given to `psds_eval`, and
+  from two behaviours of the other libraries; see
+  [the list](https://github.com/LakoreAI/sed-metrics/blob/main/benchmarks/README.md#differences-from-other-libraries).
 - Each metric has a written specification. Where the code currently differs from
   it, the page says so.
 - The streaming metrics are experimental and have not been validated on real

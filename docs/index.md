@@ -6,7 +6,7 @@ faq:
   - q: "Does SEDMetrics train or run a model?"
     a: "No. It scores outputs you already have: events, score tracks, probabilities or alert logs."
   - q: "Which reference implementations is it tested against?"
-    a: "Selected fixtures match sed_eval 0.2.1, sed_scores_eval 0.0.4 and scikit-learn. There is no parity evidence for psds_eval."
+    a: "Selected fixtures match sed_eval 0.2.1, sed_scores_eval 0.0.4 and scikit-learn. A measurement script also compares PSDS with psds_eval 0.5.3 on random inputs."
   - q: "Are the streaming metrics stable?"
     a: "No. They are experimental, accept CREATE alerts only and have not been validated on real detector traces."
   - q: "What happens to undefined values?"

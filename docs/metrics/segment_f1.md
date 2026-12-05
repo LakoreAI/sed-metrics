@@ -154,7 +154,8 @@ fixture.
     `sed_scores_eval` 0.0.4 sorts the ROC points a second time with NumPy's
     default sort, which is not stable. Above 16 points, entries with the same
     false-positive rate can change places and the area comes out too small, by
-    up to about 0.05 on the random cases of `benchmarks/measure_error.py`.
+    up to about 0.11 on the random cases of `benchmarks/measure_error.py` and
+    below 0.0001 on its 2000-clip synthetic URBAN-SED tracks.
     `sedmetrics` agrees with scikit-learn's `roc_auc_score` on the same
     segments. Average precision agrees with both.
 

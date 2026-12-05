@@ -42,12 +42,13 @@ uv run benchmarks/measure_error.py --output benchmarks/runs/results/errors.json 
 ```
 
 It scores random cases, one set with millisecond times and one on a 0.1 s grid,
-and optionally the saved score tracks. For each metric and reference library it
-reports the mean and largest absolute difference. Three differences are expected:
+and optionally the saved score tracks (`psds_eval` on their first 300 clips,
+because its memory use on all 2000 is very large). For each metric and reference library it
+reports the mean and largest absolute difference. These differences are expected:
 
-- On the 0.1 s grid, collar event scores differ from `sed_scores_eval`, which
-  rounds collar excesses to 6 decimals. A row with a 1 ns slack on the collars
-  shows the effect of removing that rounding difference.
+- Collar event scores differ from `sed_scores_eval`, mostly on the 0.1 s grid,
+  because it rounds collar excesses to 6 decimals. A row with a 1 ns slack on
+  the collars shows the effect of removing that rounding difference.
 - Segment AUROC differs from `sed_scores_eval` 0.0.4, which re-sorts its ROC
   points with an unstable sort. The scikit-learn row is the independent check.
 - `psds_eval` only sees the operating points it is given. With one per distinct
@@ -55,6 +56,11 @@ reports the mean and largest absolute difference. Three differences are expected
   cost of the approximation. The random clips are dense enough that the point
   with every frame active passes the PSDS2 criteria, so missing that one point
   moves PSDS2 a lot there.
+- `psds_eval` does not round the DTC, GTC and CTTC sums, so on the 0.1 s grid a
+  few cases that sit exactly on a threshold differ even with every threshold.
+- The macro intersection F1 of `psds_eval` (`compute_macro_f_score`) leaves a
+  class without a true positive out of the mean; `sedmetrics` and
+  `sed_scores_eval` count it as 0.
 
 ## PSDS cost against the number of classes
 

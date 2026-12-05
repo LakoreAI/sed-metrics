@@ -468,7 +468,7 @@ def run_random(errors, cases: int, psds_cases: int, grid: float, label: str) -> 
             cm.log(f"{label}: {seed + 1}/{cases} cases")
 
 
-def run_saved(errors, directory: Path) -> None:
+def run_saved(errors, directory: Path, psds_eval_clips: int, save) -> None:
     meta = cm.read_json(directory / "meta.json")
     names, durations, ids = meta["classes"], meta["durations"], meta["ids"]
     references = [tuple(r) for r in meta["references"]]
@@ -487,8 +487,15 @@ def run_saved(errors, directory: Path) -> None:
         against_sed_eval(errors, case, references, predicted, durations, ids, names)
         against_sed_scores_eval(errors, case, references, scores, durations, edges_of, ids,
                                 names, threshold, tracks=tracks)
-        against_psds_eval(errors, case, references, scores, durations, edges_of, ids, names,
-                          exact=False, tracks=tracks)
+        # psds_eval joins every detection with every reference of its clip, which
+        # needs many gigabytes at low thresholds on the full set, so both sides
+        # score the first clips only.
+        n = min(psds_eval_clips, len(durations))
+        if n:
+            against_psds_eval(errors, case, [e for e in references if e[0] < n],
+                              scores[:, :n], durations[:n], edges_of, ids[:n], names,
+                              exact=False, tracks=cm.score_tracks(scores[:, :n], durations[:n]))
+        save()
         cm.log(f"saved tracks: {case} done")
 
 
@@ -508,21 +515,31 @@ def main() -> None:
     parser.add_argument("--psds-eval-cases", type=int, default=30,
                         help="how many of them are also scored with psds_eval")
     parser.add_argument("--scores", type=Path, help="directory of saved score tracks")
+    parser.add_argument("--psds-eval-clips", type=int, default=300,
+                        help="clips of each saved track that psds_eval scores")
     parser.add_argument("--tolerance", type=float, default=1e-9)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
     groups = {}
-    for label, grid in (("millisecond times", 0.001), ("0.1 s grid", 0.1)):
-        errors = Errors(args.tolerance)
-        run_random(errors, args.cases, args.psds_eval_cases, grid, label)
-        groups[f"Random cases, {label}"] = errors.table()
+
+    def save(title: str, errors: Errors) -> None:
+        # Written after every group and saved track, so a stopped run keeps them.
+        groups[title] = errors.table()
+        cm.write_json(args.output, {
+            "tolerance": args.tolerance, "cases": args.cases,
+            "psds_eval_cases": args.psds_eval_cases,
+            "psds_eval_clips": args.psds_eval_clips, "groups": groups})
+
+    if args.cases:
+        for label, grid in (("millisecond times", 0.001), ("0.1 s grid", 0.1)):
+            errors = Errors(args.tolerance)
+            run_random(errors, args.cases, args.psds_eval_cases, grid, label)
+            save(f"Random cases, {label}", errors)
     if args.scores:
         errors = Errors(args.tolerance)
-        run_saved(errors, args.scores)
-        groups["Saved score tracks"] = errors.table()
-    cm.write_json(args.output, {"tolerance": args.tolerance, "cases": args.cases,
-                                "psds_eval_cases": args.psds_eval_cases, "groups": groups})
+        run_saved(errors, args.scores, args.psds_eval_clips,
+                  lambda: save("Saved score tracks", errors))
     for title, rows in groups.items():
         report(title, rows)
 
