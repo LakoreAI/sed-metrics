@@ -136,6 +136,19 @@ sedmetrics` needs no Rust compiler on the platforms below. The wheels use the
 | macOS arm64 | Prebuilt wheel | Wheel tested on Python 3.10 and 3.13 |
 | Other targets (Intel macOS, musl Linux, Windows on Arm) | Builds from source, needs Rust 1.85 or newer | Not tested |
 
+## Citation
+
+```
+@misc{2612.sedmetrics-sound-event-detection,
+      title={SEDMetrics: A Toolkit for Evaluating Sound Event Detection},
+      author={Le Duc Minh},
+      year={2026},
+      publisher={alphaXiv},
+      doi={10.83249/1zxz-hj30},
+      url={https://www.alphaxiv.org/abs/2612.sedmetrics-sound-event-detection},
+}
+```
+
 ## Contributing
 
 [Development and validation](https://lakoreai.github.io/sed-metrics/development/)
