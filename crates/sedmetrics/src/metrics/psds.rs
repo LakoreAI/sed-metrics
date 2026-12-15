@@ -688,6 +688,56 @@ where
     points
 }
 
+/// Number of worker threads: `SEDMETRICS_NUM_THREADS` when it is a positive
+/// integer, otherwise the available parallelism.
+fn worker_threads() -> usize {
+    std::env::var("SEDMETRICS_NUM_THREADS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|threads| *threads > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|threads| threads.get())
+                .unwrap_or(1)
+        })
+}
+
+/// `work(0)`, ..., `work(count - 1)`, run on scoped threads that take the next
+/// unstarted index in turn, returned in index order. Each result depends only
+/// on its index, so the output equals that of a sequential loop.
+fn parallel_map<T: Send>(count: usize, work: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
+    let threads = worker_threads().min(count);
+    if threads <= 1 {
+        return (0..count).map(work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut finished: Vec<(usize, T)> = Vec::with_capacity(count);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index >= count {
+                            break done;
+                        }
+                        done.push((index, work(index)));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(done) => finished.extend(done),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
+    finished.sort_unstable_by_key(|(index, _)| *index);
+    finished.into_iter().map(|(_, result)| result).collect()
+}
+
 /// Compute PSDS and its per-class curves.
 pub fn psds(
     references: &[Event],
@@ -841,37 +891,53 @@ pub fn psds(
         .collect();
     let no_references = RecordingReferences::new(vec![Vec::new(); classes.len()]);
 
-    // Count changes at each distinct score, per class, over all recordings.
-    let mut deltas: Vec<Vec<(f64, Delta)>> = vec![Vec::new(); classes.len()];
-    for track in tracks {
-        let frames = track.n_frames();
-        let n_classes = track.class_ids.len();
-        let recording_references = indexed.get(&track.recording_id).unwrap_or(&no_references);
-        for (column, class_id) in track.class_ids.iter().enumerate() {
-            let index = class_index[class_id];
-            let scores: Vec<f64> = (0..frames)
-                .map(|frame| track.scores[frame * n_classes + column] as f64)
-                .collect();
-            deltas[index].extend(track_deltas(
-                &scores,
-                &track.boundaries,
-                recording_references,
-                index,
-                n_cross,
-                config,
-            ));
-        }
-    }
-
-    let unit = config.unit.seconds_per_unit();
-    let mut class_results: Vec<ClassPsds> = Vec::with_capacity(classes.len());
-    for ((class_index_value, class_id), class_deltas) in classes.iter().enumerate().zip(deltas) {
-        let n_reference = reference_count[class_index_value];
-        if n_reference == 0 {
+    for (class_index_value, class_id) in classes.iter().enumerate() {
+        if reference_count[class_index_value] == 0 {
             return Err(ValidationError::ClassWithoutReferences {
                 class_id: *class_id,
             });
         }
+    }
+
+    // Count changes at each distinct score, per class, over all recordings. Each
+    // (track, column) pair is independent; the results are joined in the order
+    // of a sequential loop over tracks and then columns.
+    let jobs: Vec<(usize, usize)> = tracks
+        .iter()
+        .enumerate()
+        .flat_map(|(track, data)| (0..data.class_ids.len()).map(move |column| (track, column)))
+        .collect();
+    let job_deltas = parallel_map(jobs.len(), &|job| {
+        let (track_index, column) = jobs[job];
+        let track = &tracks[track_index];
+        let frames = track.n_frames();
+        let n_classes = track.class_ids.len();
+        let recording_references = indexed.get(&track.recording_id).unwrap_or(&no_references);
+        let index = class_index[&track.class_ids[column]];
+        let scores: Vec<f64> = (0..frames)
+            .map(|frame| track.scores[frame * n_classes + column] as f64)
+            .collect();
+        track_deltas(
+            &scores,
+            &track.boundaries,
+            recording_references,
+            index,
+            n_cross,
+            config,
+        )
+    });
+    let mut deltas: Vec<Vec<(f64, Delta)>> = vec![Vec::new(); classes.len()];
+    for ((track_index, column), result) in jobs.iter().zip(job_deltas) {
+        deltas[class_index[&tracks[*track_index].class_ids[*column]]].extend(result);
+    }
+
+    let unit = config.unit.seconds_per_unit();
+    let pending: Vec<std::sync::Mutex<Vec<(f64, Delta)>>> =
+        deltas.into_iter().map(std::sync::Mutex::new).collect();
+    let class_results: Vec<ClassPsds> = parallel_map(classes.len(), &|class_index_value| {
+        let class_id = &classes[class_index_value];
+        let class_deltas = std::mem::take(&mut *pending[class_index_value].lock().unwrap());
+        let n_reference = reference_count[class_index_value];
 
         let mut points = operating_points(class_deltas, n_cross, |tps, fps, cts| {
             let tpr = tps as f64 / n_reference as f64;
@@ -918,15 +984,15 @@ pub fn psds(
         let efpr: Vec<f64> = deduped.iter().map(|(efpr, _)| *efpr).collect();
         let tpr: Vec<f64> = deduped.iter().map(|(_, tpr)| *tpr).collect();
         let score = staircase_auc(&tpr, &efpr, config.max_efpr);
-        class_results.push(ClassPsds {
+        ClassPsds {
             class_id: *class_id,
             n_reference,
             reference_duration: reference_duration[class_index_value],
             psds: score,
             efpr,
             tpr,
-        });
-    }
+        }
+    });
 
     // Macro aggregation on the union of the per-class eFPR grids.
     let mut grid: Vec<f64> = class_results

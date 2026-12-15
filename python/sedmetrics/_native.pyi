@@ -22,6 +22,9 @@ class EventF1Result:
     n_reference: int
     n_predicted: int
     n_correct: int
+    # Raw counts: n_predicted - n_correct and n_reference - n_correct. Pairs
+    # counted in n_substitutions are still included; insertion_rate,
+    # deletion_rate and error_rate use the counts without them.
     n_insertions: int
     n_deletions: int
     n_substitutions: int

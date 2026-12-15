@@ -24,6 +24,10 @@ cargo test -p sedmetrics
 python -m pytest
 ```
 
+`tests/integration/test_psds_oracle.py` checks PSDS against a direct
+threshold-by-threshold computation that shares nothing with the sweep, and
+needs no reference package.
+
 ## Reference parity
 
 Install `.[parity]` to run selected comparisons against pinned `sed_eval`,

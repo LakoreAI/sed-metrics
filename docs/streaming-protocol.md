@@ -216,8 +216,13 @@ class-wise. Zero exposure makes `FA/h` undefined (`None`), never zero.
 - The matcher uses a dynamic program per recording and class. With a common
   fixed window, if two eligible pairs cross in onset/emission order, swapping
   their alerts preserves eligibility, cardinality and total delay. Thus an
-  optimal non-crossing matching exists. Each group uses $O(RA)$ time and memory;
-  ties follow stable traversal order. This argument depends on the common window
+  optimal non-crossing matching exists. The alerts eligible for one event form a
+  contiguous range in emission order, and both ends of that range move forward
+  from one event to the next. Events whose ranges overlap form a component;
+  components share no alert, so each is solved on its own table. A component
+  of $r$ events and $a$ alerts uses $O(ra)$ time and memory, which is at most
+  $O(RA)$ for the group and is much smaller when events are spread out. Ties
+  follow stable traversal order, the same as with one table over the group. This argument depends on the common window
   and would not automatically hold for event-specific windows.
 - Everything except the alert log is deterministic: no wall clock, no random
   sampling, no thread-order dependence.

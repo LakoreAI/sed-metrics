@@ -146,3 +146,52 @@ def test_psds_cross_trigger_requires_two_classes() -> None:
         max_efpr=1.0,
     )
     assert result.psds == pytest.approx(0.75)
+
+
+def test_thread_count_does_not_change_psds() -> None:
+    """The score is the same on one thread and on several, bit for bit."""
+    import os
+    import subprocess
+    import sys
+
+    code = """
+import json, random
+import sedmetrics as sm
+
+rng = random.Random(7)
+classes, clips, frames = 6, 12, 40
+references = []
+for clip in range(clips):
+    for class_id in range(classes):
+        if rng.random() < 0.5:
+            onset = rng.uniform(0.0, 7.0)
+            references.append((clip, class_id, onset, onset + rng.uniform(0.3, 2.5)))
+for class_id in range(classes):
+    references.append((class_id, class_id, 1.0, 3.0))
+edges = [i * 0.25 for i in range(frames + 1)]
+scores = {
+    clip: (edges, {c: [rng.random() for _ in range(frames)] for c in range(classes)})
+    for clip in range(clips)
+}
+recordings = {clip: frames * 0.25 for clip in range(clips)}
+out = {}
+for name, options in {
+    "psds1": {},
+    "psds2": dict(dtc_threshold=0.1, gtc_threshold=0.1, cttc_threshold=0.3, alpha_ct=0.5),
+}.items():
+    result = sm.psds.psds(references, scores, recordings=recordings, **options)
+    out[name] = result.to_dict()
+print(json.dumps(out))
+"""
+    outputs = []
+    for threads in ("1", "4", None):
+        env = dict(os.environ)
+        env.pop("SEDMETRICS_NUM_THREADS", None)
+        if threads is not None:
+            env["SEDMETRICS_NUM_THREADS"] = threads
+        done = subprocess.run(
+            [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+        )
+        outputs.append(done.stdout)
+    assert outputs[0] == outputs[1] == outputs[2]
+    assert len(json.loads(outputs[0])["psds2"]["efpr"]) > 2

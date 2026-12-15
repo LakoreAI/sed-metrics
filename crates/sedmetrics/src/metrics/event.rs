@@ -94,9 +94,13 @@ pub struct EventF1Result {
     pub n_predicted: u64,
     /// Total matched pairs.
     pub n_correct: u64,
-    /// Total insertions.
+    /// Raw insertions: `n_predicted - n_correct`. A prediction counted in
+    /// [`Self::n_substitutions`] is still included here; `insertion_rate` and
+    /// `error_rate` use the count without substitutions.
     pub n_insertions: u64,
-    /// Total deletions.
+    /// Raw deletions: `n_reference - n_correct`. A reference counted in
+    /// [`Self::n_substitutions`] is still included here; `deletion_rate` and
+    /// `error_rate` use the count without substitutions.
     pub n_deletions: u64,
     /// Reference/prediction pairs that overlap in time but differ in class.
     pub n_substitutions: u64,

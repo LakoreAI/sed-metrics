@@ -347,6 +347,13 @@ length, not half of the reference.
   changed detection overlaps. The worst case, one long reference covered by
   many short detections, is $O(T^2)$; evaluating every threshold separately
   costs $O(UT + UDR)$ for $U$ distinct scores, $D$ detections and $R$ references.
+- Threads: the sweeps of different classes and clips are independent, so they
+  run on scoped threads, and each class curve is built on its own thread. The
+  results are joined in the order of a sequential loop, so the output does not
+  depend on the number of threads or their timing; a test compares one, four
+  and the default count bit for bit. Set `SEDMETRICS_NUM_THREADS` to a positive
+  integer to fix the count; `1` gives the single-threaded timing to compare
+  with other tools. The default is the number of available CPUs.
 - Memory: one record per distinct score at which the counts change.
   Cross-trigger changes are stored sparsely and only when the profile has a
   cross-trigger criterion, and each class curve is evaluated while the counts
@@ -357,6 +364,8 @@ length, not half of the reference.
 Measured on 3 December 2026 with `sedmetrics` 0.1.3 against `sed_scores_eval`
 0.0.4 with `num_jobs=1`, on an Apple M5 with 16 GB of memory under background
 load, one run per cell. Repeated measurements will replace these figures.
+They were taken before the sweeps ran on several threads, so they correspond to
+`SEDMETRICS_NUM_THREADS=1`.
 
 On 2,000 clips of 10 s with 10 classes (URBAN-SED test annotations and synthetic
 scores), PSDS1 took about 0.72 s against 2.5 s, and PSDS2 about 1.1 s against
