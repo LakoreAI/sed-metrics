@@ -2,6 +2,7 @@
 name = "sedmetrics"
 description = "Rust computational core for SEDMetrics (Sound Event Detection evaluation)"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

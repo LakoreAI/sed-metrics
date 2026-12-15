@@ -102,7 +102,7 @@ or detect sounds, and it has no diagnostics or post-processing tools yet.
 
 ```toml
 [dependencies]
-sedmetrics = "0.2.1"
+sedmetrics = "0.2.2"
 ```
 
 The crate has typed events, configurations, results and validation errors. It

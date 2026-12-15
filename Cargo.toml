@@ -3,7 +3,8 @@ resolver = "3"
 members = ["crates/sedmetrics", "crates/sedmetrics-python"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
+authors = ["Le Duc Minh <minh.leduc.0210@gmail.com>"]
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"

@@ -3,11 +3,11 @@ site_description: Sound event detection evaluation for Python and Rust
 hooks:
   - tools/mkdocs_hooks.py
 site_url: https://lakoreai.github.io/sed-metrics/
-site_author: The SEDMetrics authors
+site_author: Le Duc Minh
 # Locally written papers (ignored by git) are not part of the site.
 exclude_docs: |
   /papers/
-copyright: "&copy; 2026 The SEDMetrics authors. Apache-2.0."
+copyright: "&copy; 2026 Le Duc Minh. Apache-2.0."
 repo_url: https://github.com/LakoreAI/sed-metrics
 repo_name: LakoreAI/sed-metrics
 edit_uri: edit/main/docs/

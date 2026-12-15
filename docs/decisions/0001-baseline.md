@@ -30,6 +30,10 @@ Reversible by the maintainer, but applied here so the repository is usable.
 - Copyright holder: "The SEDMetrics authors", because the legal entity behind
   the `LakoreAI` organisation versus the individual maintainer is not settled.
   Changing the holder later is a metadata-only change.
+
+  Update, 2026-12-15: the package metadata, the documentation site and the
+  copyright line name the maintainer, Le Duc Minh, as author and holder. The
+  license is unchanged.
 - `sed_eval` and `sed_scores_eval` stay test-only dependencies; they are never
   distributed in the wheel.
 

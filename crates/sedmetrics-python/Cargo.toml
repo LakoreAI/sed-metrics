@@ -2,6 +2,7 @@
 name = "sedmetrics-python"
 description = "PyO3 bindings for SEDMetrics"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

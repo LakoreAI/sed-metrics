@@ -7,6 +7,7 @@ name = "sedmetrics"
 # PyPI has a macOS arm64 wheel and the source distribution. CI also builds and
 # tests Linux x86_64 and Windows x86_64; see "Supported platforms" in README.md.
 description = "Evaluation metrics for Sound Event Detection"
+authors = [{ name = "Le Duc Minh", email = "minh.leduc.0210@gmail.com" }]
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
