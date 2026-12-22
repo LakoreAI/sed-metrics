@@ -26,6 +26,8 @@ list of final events, and an alert log contain different information.
 | What F1 do the intersection criteria give at one threshold? | [PSDS](metrics/psds.md) | DTC/GTC and decision threshold |
 | How does an envelope vary across supplied processing choices? | [piPSDS](metrics/pipsds.md) | The set of processed tracks |
 | Are predicted probabilities close to target probabilities? | [Brier score](metrics/brier.md) | Meaning of soft targets |
+| Is the difference between two systems larger than the test-set noise? | [Paired bootstrap](metrics/bootstrap.md) | Resampling unit; number of valid draws |
+| What kind of mistakes does a detector make? | [Error analysis](metrics/diagnostics.md) | Collars and confusion overlap |
 | When did an alert arrive? | [Streaming metrics](streaming-protocol.md) | Clock, matching window, and observation period |
 
 [How metrics penalise mistakes](penalties.md) scores the same detector outputs

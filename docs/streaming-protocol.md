@@ -106,12 +106,12 @@ $$
 g \le t \le g + W
 $$
 
-!!! deviation "Current behaviour: the window edge in floating point"
-
-    The code tests $t - g \le W$, which rounds differently. With onset `1.0`,
-    window `0.3` and an alert at `1.3`, the difference is
-    `0.30000000000000004`, so the alert counts as false. Deadlines are
-    compared the same way. Use binary-exact times at the edge.
+The code computes the delay $t - g$ in binary floating point and compares it with
+$W + \epsilon$, where $\epsilon$ is `time_tolerance` (seconds, default 0).
+Without it, onset `1.0`, window `0.3` and an alert at `1.3` give a delay of
+`0.30000000000000004`, and the alert counts as false; `1e-9` accepts it. The
+tolerance also applies to the deadlines and to the test whether a window ends
+within the recording. It never accepts an alert before the onset.
 
 - `matching_window` is a required configuration parameter and must be reported.
   There is no silent default in the API; analysis notebooks may use 2.0 s as a
@@ -190,13 +190,8 @@ logs.
 - A reference with a fully observed window and no matched alert is a miss.
 - Observation ends at the clip boundary; no tail time is added.
 
-Reports must include `n_reference_total`, `n_reference_censored`,
-`n_reference_observed`, `matching_window`, deadlines and horizon.
-
-!!! deviation "Current behaviour: field names"
-
-    The result uses `n_reference`, `n_censored` and `n_observed` for those three
-    counts. `matching_window`, `deadlines` and `horizon` appear as named.
+Reports must include `n_reference`, `n_censored`, `n_observed`,
+`matching_window`, `deadlines` and `horizon`.
 
 ## 6. Exposure
 
@@ -205,10 +200,9 @@ including recordings with no reference events for the class. The rate is global
 by default; class-wise counts are reported but the headline rate is not
 class-wise. Zero exposure makes `FA/h` undefined (`None`), never zero.
 
-!!! deviation "Current behaviour: no class-wise counts"
-
-    The result holds global counts only. For per-class figures, evaluate one
-    class at a time.
+`classes` holds, per class id, the counts, deadline recall, AUDR and false alerts
+per hour of that class. Each class rate divides by the same total duration, so
+the class rates add up to the global one.
 
 ## 7. Consequences for the implementation
 

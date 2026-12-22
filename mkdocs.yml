@@ -84,6 +84,7 @@ nav:
       - How metrics penalise mistakes: penalties.md
       - Choosing metrics: choosing-metrics.md
       - Dataset adapters: adapters.md
+      - Post-processing: postprocessing.md
       - Streaming protocol: streaming-protocol.md
   - Metrics:
       - Event F1: metrics/event_f1.md
@@ -93,5 +94,7 @@ nav:
       - PSDS: metrics/psds.md
       - piPSDS: metrics/pipsds.md
       - Brier score: metrics/brier.md
+      - Confidence intervals: metrics/bootstrap.md
+      - Error analysis: metrics/diagnostics.md
   - API reference: api.md
   - Development: development.md

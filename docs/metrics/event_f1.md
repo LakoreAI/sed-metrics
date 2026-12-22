@@ -120,12 +120,13 @@ $$
   input order: events are sorted by `(onset, offset)` and references are
   processed in that order, preferring the lowest-index eligible prediction.
   Counts are invariant to input permutation; the particular pairs need not be.
-- Collar comparisons are exact (`<=`) with no floating-point epsilon.
+- Collar comparisons are exact (`<=`) by default, with no floating-point epsilon.
   `offset <= onset + collar` matches; `offset` one ULP beyond does not. Note
   that decimal inputs such as `1.2 - 1.0` are not exact in binary, so
   "0.2 s collar" is not bit-exactly 0.2 in every case. Timings that matter at
-  the boundary should be expressed in binary-exact values or compared through
-  fixtures that acknowledge this.
+  the boundary should be expressed in binary-exact values, or compared with
+  `time_tolerance` (seconds, default 0), which is added to the onset and to the
+  offset tolerance. `1e-9` accepts a pair that only rounding pushes out.
 - Ties between predictions (identical onset and offset) are resolved by input
   order; they are interchangeable for the counts and for the error statistics.
 

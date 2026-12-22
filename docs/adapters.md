@@ -1,6 +1,6 @@
 ---
-title: "URBAN-SED and AudioSet Strong adapters"
-description: "Load URBAN-SED v2.0.0 or AudioSet Strong annotations into a validated SEDMetrics dataset with stable class and recording ids."
+title: "Dataset adapters and the command line"
+description: "Load URBAN-SED, AudioSet Strong or any TSV or CSV event table into a validated dataset, and evaluate events or scores from the command line."
 faq:
   - q: "Are clips without events kept?"
     a: "Yes. They stay in the dataset durations, so false alarms on them and their exposure still count."
@@ -8,7 +8,7 @@ faq:
 
 # Dataset adapters
 
-Dataset adapters load URBAN-SED v2.0.0 and AudioSet Strong annotations into a validated `sedmetrics.Dataset` with class names, recording durations and integer ids.
+Dataset adapters load URBAN-SED v2.0.0, AudioSet Strong and generic event tables into a validated `sedmetrics.Dataset` with class names, recording durations and integer ids.
 
 Adapters turn on-disk reference data into a `sedmetrics.Dataset`: validated
 reference events with stable integer ids, recording durations, a class
@@ -54,8 +54,26 @@ sedmetrics evaluate --dataset urban-sed --root data/raw/URBAN-SED_v2.0.0.tar.gz 
     --predictions preds.tsv --out results/run.json
 ```
 
-The command covers event and segment metrics. PSDS needs score tracks and is
-available from Python only. DCASE score files and model checkpoints are not read.
+For any other dataset, give the references and durations as tables, and score
+tracks as files to add PSDS:
+
+```bash
+sedmetrics evaluate --dataset table --references validation.tsv \
+    --durations validation_durations.tsv --predictions preds.tsv \
+    --scores scores/ --fit-scores 0.1 --psds-profile psds2 --out results/run.json
+```
+
+`--scores` names a directory with one tab-separated file per recording, as
+`sed_scores_eval` writes them: columns `onset`, `offset` and one per class, one
+row per frame, each frame starting where the last one ended. The file is named
+after the recording, with or without the audio extension (`a.tsv` for `a.wav`).
+Every evaluated recording and class needs scores, and every scored class a
+reference event. `--fit-scores` cuts or extends tracks to the recording duration
+as described in [post-processing](postprocessing.md#fit-track-ends).
+
+Without `--metrics`, the command computes event and segment metrics when it gets
+`--predictions` and PSDS when it gets `--scores`. Invalid input ends with exit
+code 2 and a message. Model checkpoints are not read.
 
 ## Strictness
 
@@ -64,10 +82,29 @@ duration, a non-finite timestamp or an unknown split raises `ValueError` with
 the file and row. The only files ignored are macOS AppleDouble resource forks
 (`._*.txt`, `.DS_Store`), which are archive metadata rather than annotations.
 
-!!! deviation "Current behaviour: null parquet fields"
+## Event tables
 
-    A null `audio_len` or `raw_text` in an AudioSet row raises a `TypeError`
-    that names neither the file nor the row.
+`load_event_table(references, durations)` reads two TSV or CSV files, the layout
+of the DCASE Task 4 (DESED) metadata:
+
+| filename | onset | offset | event_label |
+| --- | --- | --- | --- |
+| a.wav | 1.0 | 2.0 | Speech |
+| b.wav | | | |
+
+| filename | duration |
+| --- | --- |
+| a.wav | 10.0 |
+| b.wav | 9.6 |
+
+- Column names follow the prediction tables: `filename`, `recording`,
+  `recording_id` or `clip`; `event_label`, `label`, `class` or `class_id`; and so
+  on. The duration column is `duration`, in seconds.
+- The durations list every evaluated recording. A reference to another recording
+  raises. A reference row with only a recording marks it as empty.
+- Recording and class ids follow the sorted names.
+- An event that ends after its recording raises. `max_overrun` accepts up to that
+  many seconds and extends the recording to the end of the event.
 
 ## URBAN-SED v2.0.0
 
@@ -117,37 +154,34 @@ Mapping decisions:
 - Recording ids follow file order and row order; names are
   `"<file stem>#<row>"`. There is no clip identifier in the parquet batches, so
   ids are positional, not content-derived.
+- A null `audio_len` or `raw_text` raises with the file and row.
 - Duration comes from `audio_len`, except that a clip whose annotations end
   later gets the latest annotated offset as its duration. Annotations are on the
   original segment timeline, and roughly 10 % of the sampled rows end up to
   0.43 s past the decoded audio; truncating them would discard labelled audio.
   A row more than 1 s past its duration is treated as corrupt and raises.
 
-!!! deviation "Current behaviour: the 1 s limit moves"
-
-    Both loaders check each offset, in file order, against the duration already
-    extended by earlier rows. On a 10 s clip, offsets `10.9`, `11.8`, `12.7`
-    are all accepted and the duration becomes 12.7 s, while `12.7` alone raises.
 - Rows without a `Strong events:` line are empty clips and are kept.
 
 ## Limits and subsampling
 
-Both loaders accept `limit=<n>` to load the first `n` recordings. This is for
-smoke tests: because class ids are assigned from the loaded cohort, a limited
+The URBAN-SED and AudioSet loaders accept `limit=<n>` to load the first `n`
+recordings. This is for smoke tests: because class ids are assigned from the loaded cohort, a limited
 dataset has a different vocabulary than the full one. Never compare results
 computed on different `limit` values.
 
-!!! deviation "Current behaviour: `limit` and URBAN-SED archives"
-
-    A directory is read in sorted name order, a `.tar.gz` in stored order. The
-    same `limit` can therefore select different clips from the two.
+Both URBAN-SED sources select the first clips in name order, so a directory and
+the archive give the same subset.
 
 ## Verification status
 
 The adapters are covered by unit tests (parsing, ids, durations, empty clips,
-metadata files, archives) and by parity tests that run the loaded data through
-both SEDMetrics and `sed_eval` 0.2.1. Current parity runs use 120 URBAN-SED test
+metadata files, archives), by a test that reads files written by
+`sed_scores_eval` 0.0.4 and compares PSDS, and by parity tests that run the
+loaded data through both SEDMetrics and `sed_eval` 0.2.1. Current parity runs use 120 URBAN-SED test
 clips (638 reference events, 10 classes) and 60 AudioSet strong clips
 (625 reference events, 86 classes), with synthetic predictions derived from the
 references. URBAN-SED labels are used as distributed; no split or label
-cleaning is applied.
+cleaning is applied. The event-table loader was also run by hand on the DESED
+public evaluation metadata (692 clips, 2,765 events), with durations read from
+the audio files; event F1 of synthetic predictions equals `sed_eval`.

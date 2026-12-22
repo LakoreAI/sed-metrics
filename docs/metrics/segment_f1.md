@@ -65,12 +65,16 @@ $$
 so an event that only touches a boundary does not activate the neighbouring
 segment.
 
-!!! deviation "Current behaviour: inexact segment lengths"
-
-    The division is done in binary floating point. When $L$ is not exact in
-    binary, a boundary can land one segment early: `[0.3, 0.4)` with `L = 0.1`
-    activates two segments, because `0.3 / 0.1` is `2.9999999999999996`.
-    `L = 0.5`, `1.0` and `2.0` are exact.
+The division is done in binary floating point. When $L$ or a boundary is not
+exact in binary, a boundary can land one segment early: `[0.3, 0.4)` with
+`L = 0.1` activates two segments, because `0.3 / 0.1` is `2.9999999999999996`.
+`time_tolerance` (seconds, default 0) absorbs this: the indices become
+$\lfloor (e_{\text{on}} + \epsilon) / L \rfloor$ and
+$\lceil (e_{\text{off}} - \epsilon) / L \rceil$, so an event must reach more than
+$\epsilon$ into a segment to activate it, and every event activates at least one.
+Use a value far below the time resolution, such as `1e-9`. The default stays
+exact and equal to `sed_eval`; for `L = 0.5`, `1.0` and `2.0` with boundaries on
+those multiples both give the same result.
 
 For each segment with reference active-class count $n_{\text{ref}}(k)$, predicted
 count $n_{\text{sys}}(k)$ and overlap $n_{\text{both}}(k)$:
@@ -99,7 +103,7 @@ beyond it is ignored.
 
 There is no matching step: segment-level sets are compared directly. Ties and
 ordering cannot affect the result. The only boundary convention is the
-floor/ceil rule above; it is exact (no epsilon), and `ceil(offset / L)` means an
+floor/ceil rule above; it is exact unless `time_tolerance` is set, and `ceil(offset / L)` means an
 event ending exactly at a segment boundary stops at that boundary.
 
 ## 4. Aggregation, units and undefined values
@@ -142,12 +146,18 @@ over all recordings. It returns per-class `average_precision` and `auroc`, a
 pooled `micro` value and a `macro` mean over the classes where the value is
 defined.
 
+`max_fpr` adds `partial_auroc`: the area under the ROC curve up to that
+false-positive rate, divided by it. The curve is linear between operating points
+and at the cut. The value is not standardised, so a random ranking scores
+`max_fpr / 2` and a perfect one 1. This is the convention of `sed_scores_eval`.
+`time_tolerance` applies to labels and frame overlaps as in §2.
+
 A segment score is the maximum over the frames whose intervals overlap it, so a
 short high-confidence frame inside a segment sets the segment score. The labels
 come from the segment grid: a segment is positive when any reference event of
 that class overlaps it. This follows the segment-based
-ranking measures of `sed_scores_eval` 0.0.4, and parity is tested on a small
-fixture.
+ranking measures of `sed_scores_eval` 0.0.4, and parity is tested on small
+fixtures; the partial area is also compared with scikit-learn.
 
 !!! note "AUROC can differ from `sed_scores_eval` 0.0.4"
 

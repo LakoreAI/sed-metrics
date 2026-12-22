@@ -70,12 +70,16 @@ and all three events as missed. In 1 s segments the same output is perfect.
 | Score tracks | Intersection-based F1 at a decision threshold | [PSDS](https://lakoreai.github.io/sed-metrics/metrics/psds/) |
 | Several processed score tracks | piPSDS | [piPSDS](https://lakoreai.github.io/sed-metrics/metrics/pipsds/) |
 | Probabilities | Brier score, with binary or soft targets | [Brier score](https://lakoreai.github.io/sed-metrics/metrics/brier/) |
+| Outputs of one or more systems | Paired bootstrap confidence intervals over recordings | [Confidence intervals](https://lakoreai.github.io/sed-metrics/metrics/bootstrap/) |
+| Reference and predicted events | What went wrong with each event: split, merged, shifted, confused, missed | [Error analysis](https://lakoreai.github.io/sed-metrics/metrics/diagnostics/) |
 | Timestamped alert logs | Deadline recall, AUDR, false alerts per hour (experimental) | [Streaming protocol](https://lakoreai.github.io/sed-metrics/streaming-protocol/) |
 
-Loaders for URBAN-SED v2.0.0 and AudioSet Strong, a JSON report and a
-`sedmetrics evaluate` command are described in
+Loaders for URBAN-SED v2.0.0, AudioSet Strong and any TSV or CSV event table, a
+JSON report and a `sedmetrics evaluate` command are described in
 [dataset adapters](https://lakoreai.github.io/sed-metrics/adapters/). AudioSet
 parquet needs the optional extra: `pip install "sedmetrics[data]"`.
+[Post-processing](https://lakoreai.github.io/sed-metrics/postprocessing/) turns
+score tracks into events with a threshold and a median filter.
 
 ## How far to trust the numbers
 
@@ -96,13 +100,13 @@ parquet needs the optional extra: `pip install "sedmetrics[data]"`.
   detector traces.
 
 SEDMetrics scores outputs only. It does not train models, extract audio features
-or detect sounds, and it has no diagnostics or post-processing tools yet.
+or detect sounds.
 
 ## Rust
 
 ```toml
 [dependencies]
-sedmetrics = "0.2.2"
+sedmetrics = "0.3.0"
 ```
 
 The crate has typed events, configurations, results and validation errors. It

@@ -72,7 +72,8 @@ e_c^{\text{PSDS2}}(\tau) = U \left( \cost{\frac{FP_c(\tau)}{T}} +
 \cost{\frac{0.5}{C - 1} \sum_{k \ne c} \frac{CT_{c,k}(\tau)}{L_k}} \right)
 $$
 
-The defaults compute PSDS1. For PSDS2, pass its four parameters. In this example
+The defaults compute PSDS1. `sedmetrics.psds.PSDS2` holds the options of PSDS2, so
+`psds(..., **PSDS2)` is the same as passing its four parameters. In this example
 the class 0 detector also fires on the class 1 event, and one hour of audio is
 split into 10 s recordings:
 
@@ -148,13 +149,11 @@ yields a detection $D$ between those frame boundaries. There is no threshold
 list: every distinct score value is an operating point, and statistics are
 accumulated over all of them.
 
-!!! deviation "Current behaviour: scores are 32-bit floats"
-
-    The binding converts every score to `f32` before thresholding. Two scores
-    closer than that resolution become one operating point: in a two-frame
-    example, `0.5` and `0.500000001` score 0.0 where `0.5` and `0.6` score 1.0.
-    A finite value beyond the `f32` range, such as `1e39`, is rejected as
-    non-finite.
+Scores and thresholds are compared as 64-bit floats, so scores that differ in
+any bit are separate operating points. Releases before 0.3.0 rounded scores to
+32 bits first: `0.7` then failed a threshold of `0.7`, and scores closer than
+that resolution were one operating point. Scores that were 32-bit already give
+the same result in both.
 
 With the intersection of a detection and a reference
 
@@ -395,6 +394,5 @@ structured scores (0.1014 for PSDS1 and 1.0 for PSDS2).
 - No CTTC on single-class datasets in the reference implementation (it crashes);
   here `alpha_ct > 0` with one class reduces to the mean over zero other classes,
   i.e. no cross-trigger term.
-- No bootstrapped PSDS or score-grid resampling. piPSDS is described in
-  [pipsds.md](pipsds.md). PSDS1/PSDS2 presets
-  are documented parameter sets, not separate functions.
+- No score-grid resampling. Confidence intervals are described in
+  [bootstrap.md](bootstrap.md) and piPSDS in [pipsds.md](pipsds.md).

@@ -50,13 +50,8 @@ SEDMETRICS_RAW_DATA=/path/to/data/raw .venv-oracle/bin/python -m pytest tests/pa
 Parity runs use synthetic predictions derived from references, on sampled
 URBAN-SED and AudioSet Strong clips. They are not a benchmark of any system.
 
-!!! deviation "Current behaviour: a broken SciPy stops the run"
-
-    The `sed_eval` and `sed_scores_eval` suites skip when their oracle cannot be
-    imported. The frame and Brier suites skip only when scikit-learn is missing:
-    if it is installed on a SciPy that fails to load, collection errors and
-    `python -m pytest` stops. Run `python -m pytest tests/unit tests/integration`
-    there, and the parity suite from a separate environment.
+A parity suite skips when its reference package cannot be imported, also when the
+package is installed on a SciPy that fails to load.
 
 ## Documentation
 
