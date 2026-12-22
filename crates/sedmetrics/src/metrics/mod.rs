@@ -1,5 +1,7 @@
 //! Metrics.
 
+pub mod bootstrap;
+pub mod diagnostics;
 pub mod event;
 pub mod frame;
 pub mod probability;

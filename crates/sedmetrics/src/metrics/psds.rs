@@ -13,6 +13,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::parallel::parallel_map;
+use crate::postprocessing::active_runs;
 use crate::types::{Event, Recording};
 use crate::validation::{ValidationError, validate_events, validate_recordings};
 
@@ -149,7 +151,7 @@ pub struct ScoreTrack {
     /// Frame boundaries in seconds, strictly increasing.
     pub boundaries: Vec<f64>,
     /// Row-major scores; must be finite.
-    pub scores: Vec<f32>,
+    pub scores: Vec<f64>,
 }
 
 impl ScoreTrack {
@@ -626,29 +628,10 @@ pub fn merge_postprocessings(results: &[PsdsResult]) -> Result<PsdsResult, &'sta
             tpr,
         });
     }
-    let mut grid: Vec<f64> = classes
-        .iter()
-        .flat_map(|c| c.efpr.iter().copied())
-        .collect();
-    grid.sort_by(f64::total_cmp);
-    grid.dedup();
-    let mut tpr = Vec::with_capacity(grid.len() + 1);
-    for &x in &grid {
-        let values: Vec<f64> = classes
-            .iter()
-            .map(|c| step_value(&c.efpr, &c.tpr, x))
-            .collect();
-        let mean = values.iter().sum::<f64>() / values.len() as f64;
-        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
-        tpr.push((mean - first.config.alpha_st * variance.sqrt()).max(0.0));
-    }
-    if let Some(last) = tpr.last().copied() {
-        grid.push(first.config.max_efpr);
-        tpr.push(last);
-    }
+    let (efpr, tpr) = macro_curve(&classes, &first.config);
     Ok(PsdsResult {
-        psds: staircase_auc(&tpr, &grid, first.config.max_efpr),
-        efpr: grid,
+        psds: staircase_auc(&tpr, &efpr, first.config.max_efpr),
+        efpr,
         tpr,
         classes,
         dataset_duration: first.dataset_duration,
@@ -656,96 +639,50 @@ pub fn merge_postprocessings(results: &[PsdsResult]) -> Result<PsdsResult, &'sta
     })
 }
 
-/// Turn per-threshold deltas into the `(efpr, tpr)` operating points of one class.
-///
-/// Deltas with equal scores are combined, then summed from the highest score
-/// down. Each operating point is evaluated as soon as its counts are known, so
-/// only one running count vector is held. The last point is the one with no
-/// detections.
-fn operating_points<F>(mut deltas: Vec<(f64, Delta)>, n_cross: usize, point: F) -> Vec<(f64, f64)>
-where
-    F: Fn(i64, i64, &[i64]) -> (f64, f64),
-{
-    deltas.sort_by(|left, right| left.0.total_cmp(&right.0));
-    let (mut tps, mut fps) = (0_i64, 0_i64);
-    let mut cts = vec![0_i64; n_cross];
-    let mut points: Vec<(f64, f64)> = Vec::with_capacity(deltas.len() + 1);
-    let mut index = deltas.len();
-    while index > 0 {
-        let score = deltas[index - 1].0;
-        while index > 0 && deltas[index - 1].0 == score {
-            let delta = &deltas[index - 1].1;
-            tps += delta.tps;
-            fps += delta.fps;
-            for (other, change) in &delta.cts {
-                cts[*other as usize] += change;
-            }
-            index -= 1;
-        }
-        points.push(point(tps, fps, &cts));
-    }
-    points.push(point(0, 0, &vec![0_i64; n_cross]));
-    points
-}
+/// Macro curve of the per-class curves: mean minus `alpha_st` standard
+/// deviations over the union of their eFPR values, closed at `max_efpr`.
+fn macro_curve(classes: &[ClassPsds], config: &PsdsConfig) -> (Vec<f64>, Vec<f64>) {
+    let mut grid: Vec<f64> = classes
+        .iter()
+        .flat_map(|class| class.efpr.iter().copied())
+        .collect();
+    grid.sort_by(f64::total_cmp);
+    grid.dedup();
 
-/// Number of worker threads: `SEDMETRICS_NUM_THREADS` when it is a positive
-/// integer, otherwise the available parallelism.
-fn worker_threads() -> usize {
-    std::env::var("SEDMETRICS_NUM_THREADS")
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|threads| *threads > 0)
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .map(|threads| threads.get())
-                .unwrap_or(1)
-        })
-}
-
-/// `work(0)`, ..., `work(count - 1)`, run on scoped threads that take the next
-/// unstarted index in turn, returned in index order. Each result depends only
-/// on its index, so the output equals that of a sequential loop.
-fn parallel_map<T: Send>(count: usize, work: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
-    let threads = worker_threads().min(count);
-    if threads <= 1 {
-        return (0..count).map(work).collect();
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut finished: Vec<(usize, T)> = Vec::with_capacity(count);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if index >= count {
-                            break done;
-                        }
-                        done.push((index, work(index)));
-                    }
-                })
-            })
-            .collect();
-        for handle in handles {
-            match handle.join() {
-                Ok(done) => finished.extend(done),
-                Err(panic) => std::panic::resume_unwind(panic),
+    let n_classes = classes.len() as f64;
+    // Knots of each class at or below the current grid value.
+    let mut passed = vec![0_usize; classes.len()];
+    let mut values = vec![0.0_f64; classes.len()];
+    let mut effective: Vec<f64> = Vec::with_capacity(grid.len() + 1);
+    for x in &grid {
+        for (index, class) in classes.iter().enumerate() {
+            while passed[index] < class.efpr.len() && class.efpr[passed[index]] <= *x {
+                values[index] = class.tpr[passed[index]];
+                passed[index] += 1;
             }
         }
-    });
-    finished.sort_unstable_by_key(|(index, _)| *index);
-    finished.into_iter().map(|(_, result)| result).collect()
+        let mean = values.iter().sum::<f64>() / n_classes;
+        let variance = values
+            .iter()
+            .map(|value| (value - mean).powi(2))
+            .sum::<f64>()
+            / n_classes;
+        effective.push((mean - config.alpha_st * variance.sqrt()).max(0.0));
+    }
+    if let Some(last) = effective.last().copied() {
+        effective.push(last);
+        grid.push(config.max_efpr);
+    }
+    (grid, effective)
 }
 
-/// Compute PSDS and its per-class curves.
-pub fn psds(
+/// Check references, score tracks and recordings against each other and return
+/// the evaluated classes in ascending order.
+fn validate_scored_input(
     references: &[Event],
     tracks: &[ScoreTrack],
     recordings: &[Recording],
-    config: &PsdsConfig,
-) -> Result<PsdsResult, ValidationError> {
-    config.validate()?;
+) -> Result<Vec<u32>, ValidationError> {
     validate_recordings(recordings)?;
     validate_events(references, Some(recordings))?;
 
@@ -756,77 +693,61 @@ pub fn psds(
 
     let mut seen_recordings = BTreeSet::new();
     for track in tracks {
+        let invalid = |reason| ValidationError::InvalidScoreTrack {
+            recording_id: track.recording_id,
+            reason,
+        };
         if !seen_recordings.insert(track.recording_id) {
             return Err(ValidationError::DuplicateScoreTrack {
                 recording_id: track.recording_id,
             });
         }
-        if !durations.contains_key(&track.recording_id) {
+        let Some(duration) = durations.get(&track.recording_id) else {
             return Err(ValidationError::UnknownRecording {
                 recording_id: track.recording_id,
                 class_id: 0,
             });
-        }
+        };
         if track.class_ids.is_empty() {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "no class columns",
-            });
+            return Err(invalid("no class columns"));
         }
-        let mut unique_classes = BTreeSet::new();
-        for class_id in &track.class_ids {
-            if !unique_classes.insert(*class_id) {
-                return Err(ValidationError::InvalidScoreTrack {
-                    recording_id: track.recording_id,
-                    reason: "duplicate class column",
-                });
-            }
+        let unique_classes: BTreeSet<u32> = track.class_ids.iter().copied().collect();
+        if unique_classes.len() != track.class_ids.len() {
+            return Err(invalid("duplicate class column"));
         }
         if track.boundaries.len() < 2 {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "fewer than two frame boundaries",
-            });
+            return Err(invalid("fewer than two frame boundaries"));
         }
         for pair in track.boundaries.windows(2) {
             if !(pair[0].is_finite() && pair[1].is_finite()) || pair[1] <= pair[0] {
-                return Err(ValidationError::InvalidScoreTrack {
-                    recording_id: track.recording_id,
-                    reason: "frame boundaries must increase",
-                });
+                return Err(invalid("frame boundaries must increase"));
             }
         }
-        let duration = durations[&track.recording_id];
-        if track.boundaries[0] != 0.0 || *track.boundaries.last().unwrap() != duration {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "score boundaries must cover the entire recording from zero to duration",
-            });
+        if track.boundaries[0] != 0.0 || track.boundaries[track.boundaries.len() - 1] != *duration {
+            return Err(invalid(
+                "score boundaries must cover the entire recording from zero to duration",
+            ));
         }
-        let expected = track.n_frames() * track.class_ids.len();
-        if track.scores.len() != expected {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "score matrix has the wrong number of values",
-            });
+        if track.scores.len() != track.n_frames() * track.class_ids.len() {
+            return Err(invalid("score matrix has the wrong number of values"));
         }
         if track.scores.iter().any(|score| !score.is_finite()) {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "non-finite score",
-            });
+            return Err(invalid("non-finite score"));
         }
     }
 
     // Classes must match exactly on both sides: metrics over an unscored class
     // and scores without references are both meaningless for PSDS.
-    let score_classes: BTreeSet<u32> = tracks
+    let scored: BTreeSet<u32> = tracks
         .iter()
         .flat_map(|track| track.class_ids.iter().copied())
         .collect();
-    let reference_classes: BTreeSet<u32> = references.iter().map(|event| event.class_id).collect();
-    if score_classes != reference_classes {
-        return Err(ValidationError::ClassVocabularyMismatch);
+    let referenced: BTreeSet<u32> = references.iter().map(|event| event.class_id).collect();
+    if scored != referenced {
+        return Err(ValidationError::ClassVocabularyMismatch {
+            without_references: scored.difference(&referenced).copied().collect(),
+            without_scores: referenced.difference(&scored).copied().collect(),
+        });
     }
     for recording_id in durations.keys() {
         if !seen_recordings.contains(recording_id) {
@@ -837,208 +758,384 @@ pub fn psds(
         }
     }
     for track in tracks {
-        if track.class_ids.iter().copied().collect::<BTreeSet<_>>() != score_classes {
+        // Columns are unique and part of the vocabulary, so the count decides.
+        if track.class_ids.len() != scored.len() {
             return Err(ValidationError::InvalidScoreTrack {
                 recording_id: track.recording_id,
                 reason: "score track must contain every evaluated class",
             });
         }
     }
-    let classes: Vec<u32> = score_classes.iter().copied().collect();
-    let class_index: BTreeMap<u32, usize> = classes
+    Ok(scored.into_iter().collect())
+}
+
+/// Scores of one class column of a track.
+fn column_scores(track: &ScoreTrack, column: usize) -> Vec<f64> {
+    track
+        .scores
         .iter()
-        .enumerate()
-        .map(|(index, class_id)| (*class_id, index))
-        .collect();
+        .skip(column)
+        .step_by(track.class_ids.len())
+        .copied()
+        .collect()
+}
 
-    // Reference events per (recording, class) and class totals.
-    let mut references_by_recording: BTreeMap<u32, Vec<Vec<(f64, f64)>>> =
-        std::collections::BTreeMap::new();
-    let mut reference_count = vec![0_u64; classes.len()];
-    let mut reference_duration = vec![0.0_f64; classes.len()];
-    for event in references {
-        let index = class_index[&event.class_id];
-        references_by_recording
-            .entry(event.recording_id)
-            .or_insert_with(|| vec![Vec::new(); classes.len()])[index]
-            .push((event.onset, event.offset));
-    }
-    // Counts and durations describe the merged references.
-    for per_class in references_by_recording.values_mut() {
-        for (index, intervals) in per_class.iter_mut().enumerate() {
-            merge_connected(intervals);
-            reference_count[index] += intervals.len() as u64;
-            reference_duration[index] += intervals.iter().map(|(on, off)| off - on).sum::<f64>();
+/// Count change of one class in one recording at one threshold.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    recording: u32,
+    tps: i32,
+    fps: i32,
+    /// Whether this is the last change at its threshold.
+    last: bool,
+}
+
+/// Count changes of one class over all recordings, from the highest threshold
+/// down.
+#[derive(Debug, Clone, Default)]
+struct ClassSteps {
+    steps: Vec<Step>,
+    /// End of each step's changes in `cts`; empty without a cross-trigger
+    /// criterion.
+    cts_end: Vec<usize>,
+    /// Cross-trigger changes, `(other class index, change)`.
+    cts: Vec<(u32, i32)>,
+}
+
+impl ClassSteps {
+    fn new(mut deltas: Vec<(f64, u32, Delta)>, with_cross: bool) -> Self {
+        deltas.sort_by(|left, right| right.0.total_cmp(&left.0));
+        let mut result = Self {
+            steps: Vec::with_capacity(deltas.len()),
+            ..Self::default()
+        };
+        for (index, (score, recording, delta)) in deltas.iter().enumerate() {
+            result.steps.push(Step {
+                recording: *recording,
+                tps: delta.tps as i32,
+                fps: delta.fps as i32,
+                last: deltas.get(index + 1).is_none_or(|next| next.0 != *score),
+            });
+            if with_cross {
+                result.cts.extend(
+                    delta
+                        .cts
+                        .iter()
+                        .map(|(other, change)| (*other, *change as i32)),
+                );
+                result.cts_end.push(result.cts.len());
+            }
         }
+        result
     }
+}
 
-    let dataset_duration: f64 = recordings.iter().map(|recording| recording.duration).sum();
-    if dataset_duration <= 0.0 {
-        return Err(ValidationError::InvalidParameter {
-            field: "dataset_duration",
-            value: dataset_duration,
-        });
-    }
+/// Everything PSDS needs from the score tracks, kept per recording.
+///
+/// Building it runs the threshold sweep once. [`Self::evaluate`] then gives the
+/// PSDS of any selection of the recordings, with repetition, without touching
+/// the scores again, which is what resampling needs.
+#[derive(Debug, Clone)]
+pub struct PsdsStatistics {
+    config: PsdsConfig,
+    classes: Vec<u32>,
+    durations: Vec<f64>,
+    /// Recording positions by ascending recording id.
+    by_id: Vec<usize>,
+    /// Merged references per recording, then class.
+    reference_count: Vec<Vec<u32>>,
+    /// Their total duration per recording, then class.
+    reference_duration: Vec<Vec<f64>>,
+    steps: Vec<ClassSteps>,
+    n_cross: usize,
+}
 
-    let n_cross = if config.cttc_threshold.is_some() {
-        classes.len().saturating_sub(1)
-    } else {
-        0
-    };
-    let indexed: BTreeMap<u32, RecordingReferences> = references_by_recording
-        .into_iter()
-        .map(|(recording_id, by_class)| (recording_id, RecordingReferences::new(by_class)))
-        .collect();
-    let no_references = RecordingReferences::new(vec![Vec::new(); classes.len()]);
+/// Reference and exposure totals of one selection of recordings.
+struct Totals {
+    dataset_duration: f64,
+    reference_count: Vec<u64>,
+    reference_duration: Vec<f64>,
+}
 
-    for (class_index_value, class_id) in classes.iter().enumerate() {
-        if reference_count[class_index_value] == 0 {
-            return Err(ValidationError::ClassWithoutReferences {
-                class_id: *class_id,
+impl PsdsStatistics {
+    /// Validate the input and count the criteria at every distinct score.
+    pub fn new(
+        references: &[Event],
+        tracks: &[ScoreTrack],
+        recordings: &[Recording],
+        config: &PsdsConfig,
+    ) -> Result<Self, ValidationError> {
+        config.validate()?;
+        let classes = validate_scored_input(references, tracks, recordings)?;
+        let class_index: BTreeMap<u32, usize> = classes
+            .iter()
+            .enumerate()
+            .map(|(index, class_id)| (*class_id, index))
+            .collect();
+        let dataset_duration: f64 = recordings.iter().map(|recording| recording.duration).sum();
+        if dataset_duration <= 0.0 {
+            return Err(ValidationError::InvalidParameter {
+                field: "dataset_duration",
+                value: dataset_duration,
             });
         }
-    }
-
-    // Count changes at each distinct score, per class, over all recordings. Each
-    // (track, column) pair is independent; the results are joined in the order
-    // of a sequential loop over tracks and then columns.
-    let jobs: Vec<(usize, usize)> = tracks
-        .iter()
-        .enumerate()
-        .flat_map(|(track, data)| (0..data.class_ids.len()).map(move |column| (track, column)))
-        .collect();
-    let job_deltas = parallel_map(jobs.len(), &|job| {
-        let (track_index, column) = jobs[job];
-        let track = &tracks[track_index];
-        let frames = track.n_frames();
-        let n_classes = track.class_ids.len();
-        let recording_references = indexed.get(&track.recording_id).unwrap_or(&no_references);
-        let index = class_index[&track.class_ids[column]];
-        let scores: Vec<f64> = (0..frames)
-            .map(|frame| track.scores[frame * n_classes + column] as f64)
+        let position: BTreeMap<u32, usize> = recordings
+            .iter()
+            .enumerate()
+            .map(|(index, recording)| (recording.recording_id, index))
             .collect();
-        track_deltas(
-            &scores,
-            &track.boundaries,
-            recording_references,
-            index,
+
+        // Merged reference intervals per recording and class.
+        let mut intervals = vec![vec![Vec::new(); classes.len()]; recordings.len()];
+        for event in references {
+            intervals[position[&event.recording_id]][class_index[&event.class_id]]
+                .push((event.onset, event.offset));
+        }
+        for merged in intervals.iter_mut().flatten() {
+            merge_connected(merged);
+        }
+        let reference_count = intervals
+            .iter()
+            .map(|by_class| by_class.iter().map(|merged| merged.len() as u32).collect())
+            .collect();
+        let reference_duration = intervals
+            .iter()
+            .map(|by_class| {
+                by_class
+                    .iter()
+                    .map(|merged| merged.iter().map(|(on, off)| off - on).sum::<f64>())
+                    .collect()
+            })
+            .collect();
+        let indexed: Vec<RecordingReferences> = intervals
+            .into_iter()
+            .map(RecordingReferences::new)
+            .collect();
+
+        let n_cross = if config.cttc_threshold.is_some() {
+            classes.len().saturating_sub(1)
+        } else {
+            0
+        };
+
+        // Count changes at each distinct score. Every (track, column) pair is
+        // independent; the results are joined in the order of a sequential loop.
+        let jobs: Vec<(usize, usize)> = tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(track, data)| (0..data.class_ids.len()).map(move |column| (track, column)))
+            .collect();
+        let job_deltas = parallel_map(jobs.len(), &|job| {
+            let (track_index, column) = jobs[job];
+            let track = &tracks[track_index];
+            track_deltas(
+                &column_scores(track, column),
+                &track.boundaries,
+                &indexed[position[&track.recording_id]],
+                class_index[&track.class_ids[column]],
+                n_cross,
+                config,
+            )
+        });
+        let mut deltas: Vec<Vec<(f64, u32, Delta)>> = vec![Vec::new(); classes.len()];
+        for ((track_index, column), result) in jobs.iter().zip(job_deltas) {
+            let track = &tracks[*track_index];
+            let recording = position[&track.recording_id] as u32;
+            deltas[class_index[&track.class_ids[*column]]].extend(
+                result
+                    .into_iter()
+                    .map(|(score, delta)| (score, recording, delta)),
+            );
+        }
+        let pending: Vec<std::sync::Mutex<Vec<(f64, u32, Delta)>>> =
+            deltas.into_iter().map(std::sync::Mutex::new).collect();
+        let steps = parallel_map(classes.len(), &|index| {
+            let class_deltas = std::mem::take(&mut *pending[index].lock().unwrap());
+            ClassSteps::new(class_deltas, n_cross > 0)
+        });
+
+        Ok(Self {
+            config: *config,
+            durations: recordings
+                .iter()
+                .map(|recording| recording.duration)
+                .collect(),
+            by_id: position.into_values().collect(),
+            classes,
+            reference_count,
+            reference_duration,
+            steps,
             n_cross,
-            config,
-        )
-    });
-    let mut deltas: Vec<Vec<(f64, Delta)>> = vec![Vec::new(); classes.len()];
-    for ((track_index, column), result) in jobs.iter().zip(job_deltas) {
-        deltas[class_index[&tracks[*track_index].class_ids[*column]]].extend(result);
+        })
     }
 
-    let unit = config.unit.seconds_per_unit();
-    let pending: Vec<std::sync::Mutex<Vec<(f64, Delta)>>> =
-        deltas.into_iter().map(std::sync::Mutex::new).collect();
-    let class_results: Vec<ClassPsds> = parallel_map(classes.len(), &|class_index_value| {
-        let class_id = &classes[class_index_value];
-        let class_deltas = std::mem::take(&mut *pending[class_index_value].lock().unwrap());
-        let n_reference = reference_count[class_index_value];
+    /// Number of recordings, in the order they were supplied.
+    pub fn n_recordings(&self) -> usize {
+        self.durations.len()
+    }
 
-        let mut points = operating_points(class_deltas, n_cross, |tps, fps, cts| {
+    /// PSDS of all recordings.
+    pub fn result(&self) -> PsdsResult {
+        let totals = self
+            .totals(None)
+            .expect("every class has a reference after validation");
+        let classes = parallel_map(self.classes.len(), &|index| {
+            self.class_curve(index, None, &totals)
+        });
+        self.aggregate(classes, totals.dataset_duration)
+    }
+
+    /// PSDS of a selection that holds recording `i` `counts[i]` times.
+    ///
+    /// Equal to evaluating a dataset in which each recording appears that many
+    /// times. `None` when a class has no reference in the selection, where PSDS
+    /// is undefined. Runs on the calling thread.
+    ///
+    /// # Panics
+    ///
+    /// When `counts` does not hold one entry per recording.
+    pub fn evaluate(&self, counts: &[u32]) -> Option<PsdsResult> {
+        assert_eq!(counts.len(), self.n_recordings(), "one count per recording");
+        let totals = self.totals(Some(counts))?;
+        let classes = (0..self.classes.len())
+            .map(|index| self.class_curve(index, Some(counts), &totals))
+            .collect();
+        Some(self.aggregate(classes, totals.dataset_duration))
+    }
+
+    fn totals(&self, counts: Option<&[u32]>) -> Option<Totals> {
+        let count = |recording: usize| counts.map_or(1, |counts| counts[recording]);
+        let mut reference_count = vec![0_u64; self.classes.len()];
+        let mut reference_duration = vec![0.0_f64; self.classes.len()];
+        for &recording in &self.by_id {
+            let repeated = count(recording);
+            if repeated == 0 {
+                continue;
+            }
+            for index in 0..self.classes.len() {
+                reference_count[index] +=
+                    u64::from(repeated) * u64::from(self.reference_count[recording][index]);
+                reference_duration[index] +=
+                    f64::from(repeated) * self.reference_duration[recording][index];
+            }
+        }
+        let dataset_duration = self
+            .durations
+            .iter()
+            .enumerate()
+            .map(|(recording, duration)| f64::from(count(recording)) * duration)
+            .sum();
+        (!reference_count.contains(&0)).then_some(Totals {
+            dataset_duration,
+            reference_count,
+            reference_duration,
+        })
+    }
+
+    /// PSD-ROC of one class: the truncated Pareto frontier of its operating
+    /// points.
+    fn class_curve(&self, index: usize, counts: Option<&[u32]>, totals: &Totals) -> ClassPsds {
+        let config = &self.config;
+        let unit = config.unit.seconds_per_unit();
+        let n_reference = totals.reference_count[index];
+        let operating_point = |tps: i64, fps: i64, cts: &[i64]| {
             let tpr = tps as f64 / n_reference as f64;
-            let mut efpr = fps as f64 / dataset_duration;
-            if config.alpha_ct > 0.0 {
-                let mut cross_rates = Vec::with_capacity(cts.len());
+            let mut efpr = fps as f64 / totals.dataset_duration;
+            // Cross-triggers can only raise the rate, so a point whose false
+            // positives alone exceed the limit is outside the curve.
+            if efpr * unit > config.max_efpr {
+                return None;
+            }
+            if config.alpha_ct > 0.0 && !cts.is_empty() {
+                let mut sum = 0.0;
                 for (other_index, count) in cts.iter().enumerate() {
-                    let other = if other_index < class_index_value {
+                    let other = if other_index < index {
                         other_index
                     } else {
                         other_index + 1
                     };
-                    cross_rates.push(*count as f64 / reference_duration[other].max(1e-12));
+                    sum += *count as f64 / totals.reference_duration[other].max(1e-12);
                 }
-                if !cross_rates.is_empty() {
-                    let mean = cross_rates.iter().sum::<f64>() / cross_rates.len() as f64;
-                    efpr += config.alpha_ct * mean;
+                efpr += config.alpha_ct * (sum / cts.len() as f64);
+            }
+            // (efpr, tpr): the raw PSDS coordinates are eFPR-first.
+            (efpr * unit <= config.max_efpr).then_some((efpr * unit, tpr))
+        };
+
+        let class_steps = &self.steps[index];
+        let mut points: Vec<(f64, f64)> = Vec::new();
+        let (mut tps, mut fps) = (0_i64, 0_i64);
+        let mut cts = vec![0_i64; self.n_cross];
+        let mut cts_start = 0;
+        let mut changed = false;
+        for (position, step) in class_steps.steps.iter().enumerate() {
+            let cts_end = class_steps.cts_end.get(position).copied().unwrap_or(0);
+            let repeated = counts.map_or(1, |counts| i64::from(counts[step.recording as usize]));
+            if repeated != 0 {
+                changed = true;
+                tps += repeated * i64::from(step.tps);
+                fps += repeated * i64::from(step.fps);
+                for (other, change) in &class_steps.cts[cts_start..cts_end] {
+                    cts[*other as usize] += repeated * i64::from(*change);
                 }
             }
-            (efpr * unit, tpr)
-        });
-        // (efpr, tpr): the raw PSDS coordinates are eFPR-first.
+            cts_start = cts_end;
+            if step.last && changed {
+                changed = false;
+                points.extend(operating_point(tps, fps, &cts));
+            }
+        }
+        // The operating point without detections.
+        points.push((0.0, 0.0));
 
         // Pareto frontier: ascending eFPR, keep strictly increasing TPR.
         points.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.total_cmp(&right.1)));
-        let mut frontier: Vec<(f64, f64)> = Vec::with_capacity(points.len());
+        let mut efpr: Vec<f64> = Vec::new();
+        let mut tpr: Vec<f64> = Vec::new();
         let mut best = f64::NEG_INFINITY;
-        for point in points {
-            if point.1 > best {
-                best = point.1;
-                frontier.push(point);
+        for (x, y) in points {
+            if y > best {
+                best = y;
+                if efpr.last() == Some(&x) {
+                    // Equal eFPR: keep the highest TPR.
+                    *tpr.last_mut().expect("curves have equal length") = y;
+                } else {
+                    efpr.push(x);
+                    tpr.push(y);
+                }
             }
         }
-        // Equal eFPR: keep the highest TPR (the last of the run).
-        let mut deduped: Vec<(f64, f64)> = Vec::with_capacity(frontier.len());
-        for point in frontier {
-            match deduped.last_mut() {
-                Some(last) if last.0 == point.0 => *last = point,
-                _ => deduped.push(point),
-            }
-        }
-        deduped.retain(|(efpr, _)| *efpr <= config.max_efpr);
-
-        let efpr: Vec<f64> = deduped.iter().map(|(efpr, _)| *efpr).collect();
-        let tpr: Vec<f64> = deduped.iter().map(|(_, tpr)| *tpr).collect();
-        let score = staircase_auc(&tpr, &efpr, config.max_efpr);
         ClassPsds {
-            class_id: *class_id,
+            class_id: self.classes[index],
             n_reference,
-            reference_duration: reference_duration[class_index_value],
-            psds: score,
+            reference_duration: totals.reference_duration[index],
+            psds: staircase_auc(&tpr, &efpr, config.max_efpr),
             efpr,
             tpr,
         }
-    });
-
-    // Macro aggregation on the union of the per-class eFPR grids.
-    let mut grid: Vec<f64> = class_results
-        .iter()
-        .flat_map(|class| class.efpr.iter().copied())
-        .collect();
-    grid.sort_by(f64::total_cmp);
-    grid.dedup();
-
-    let mut interpolated: Vec<Vec<f64>> = Vec::with_capacity(class_results.len());
-    for class in &class_results {
-        interpolated.push(
-            grid.iter()
-                .map(|x| step_value(&class.efpr, &class.tpr, *x))
-                .collect(),
-        );
     }
 
-    let n_classes = class_results.len() as f64;
-    let mut effective_tpr: Vec<f64> = Vec::with_capacity(grid.len());
-    for column in 0..grid.len() {
-        let values: Vec<f64> = interpolated.iter().map(|series| series[column]).collect();
-        let mean = values.iter().sum::<f64>() / n_classes;
-        let variance = values
-            .iter()
-            .map(|value| (value - mean).powi(2))
-            .sum::<f64>()
-            / n_classes;
-        let penalised = mean - config.alpha_st * variance.sqrt();
-        effective_tpr.push(penalised.max(0.0));
+    fn aggregate(&self, classes: Vec<ClassPsds>, dataset_duration: f64) -> PsdsResult {
+        let (efpr, tpr) = macro_curve(&classes, &self.config);
+        PsdsResult {
+            psds: staircase_auc(&tpr, &efpr, self.config.max_efpr),
+            efpr,
+            tpr,
+            classes,
+            dataset_duration,
+            config: self.config,
+        }
     }
-    if let Some(last) = effective_tpr.last().copied() {
-        effective_tpr.push(last);
-        grid.push(config.max_efpr);
-    }
+}
 
-    let score = staircase_auc(&effective_tpr, &grid, config.max_efpr);
-
-    Ok(PsdsResult {
-        psds: score,
-        efpr: grid,
-        tpr: effective_tpr,
-        classes: class_results,
-        dataset_duration,
-        config: *config,
-    })
+/// Compute PSDS and its per-class curves.
+pub fn psds(
+    references: &[Event],
+    tracks: &[ScoreTrack],
+    recordings: &[Recording],
+    config: &PsdsConfig,
+) -> Result<PsdsResult, ValidationError> {
+    Ok(PsdsStatistics::new(references, tracks, recordings, config)?.result())
 }
 
 /// Configuration for intersection-based F1.
@@ -1138,104 +1235,7 @@ fn prepare_f1(
     tracks: &[ScoreTrack],
     recordings: &[Recording],
 ) -> Result<PreparedF1, ValidationError> {
-    validate_recordings(recordings)?;
-    validate_events(references, Some(recordings))?;
-
-    let durations: BTreeMap<u32, f64> = recordings
-        .iter()
-        .map(|recording| (recording.recording_id, recording.duration))
-        .collect();
-
-    let mut seen_recordings = BTreeSet::new();
-    for track in tracks {
-        if !seen_recordings.insert(track.recording_id) {
-            return Err(ValidationError::DuplicateScoreTrack {
-                recording_id: track.recording_id,
-            });
-        }
-        if !durations.contains_key(&track.recording_id) {
-            return Err(ValidationError::UnknownRecording {
-                recording_id: track.recording_id,
-                class_id: 0,
-            });
-        }
-        if track.class_ids.is_empty() {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "no class columns",
-            });
-        }
-        let mut unique_classes = BTreeSet::new();
-        for class_id in &track.class_ids {
-            if !unique_classes.insert(*class_id) {
-                return Err(ValidationError::InvalidScoreTrack {
-                    recording_id: track.recording_id,
-                    reason: "duplicate class column",
-                });
-            }
-        }
-        if track.boundaries.len() < 2 {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "fewer than two frame boundaries",
-            });
-        }
-        for pair in track.boundaries.windows(2) {
-            if !(pair[0].is_finite() && pair[1].is_finite()) || pair[1] <= pair[0] {
-                return Err(ValidationError::InvalidScoreTrack {
-                    recording_id: track.recording_id,
-                    reason: "frame boundaries must increase",
-                });
-            }
-        }
-        let duration = durations[&track.recording_id];
-        if track.boundaries[0] != 0.0 || *track.boundaries.last().unwrap() != duration {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "score boundaries must cover the entire recording from zero to duration",
-            });
-        }
-        let expected = track.n_frames() * track.class_ids.len();
-        if track.scores.len() != expected {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "score matrix has the wrong number of values",
-            });
-        }
-        if track.scores.iter().any(|score| !score.is_finite()) {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "non-finite score",
-            });
-        }
-    }
-
-    let score_classes: BTreeSet<u32> = tracks
-        .iter()
-        .flat_map(|track| track.class_ids.iter().copied())
-        .collect();
-    let reference_classes: BTreeSet<u32> = references.iter().map(|event| event.class_id).collect();
-    if score_classes != reference_classes {
-        return Err(ValidationError::ClassVocabularyMismatch);
-    }
-    for recording_id in durations.keys() {
-        if !seen_recordings.contains(recording_id) {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: *recording_id,
-                reason: "missing score track",
-            });
-        }
-    }
-    for track in tracks {
-        if track.class_ids.iter().copied().collect::<BTreeSet<_>>() != score_classes {
-            return Err(ValidationError::InvalidScoreTrack {
-                recording_id: track.recording_id,
-                reason: "score track must contain every evaluated class",
-            });
-        }
-    }
-
-    let classes: Vec<u32> = score_classes.iter().copied().collect();
+    let classes = validate_scored_input(references, tracks, recordings)?;
     let class_index: BTreeMap<u32, usize> = classes
         .iter()
         .enumerate()
@@ -1279,24 +1279,7 @@ fn f1_counts(
     threshold: f64,
     config: &IntersectionF1Config,
 ) -> (u64, u64) {
-    let frames = track.n_frames();
-    let n_classes = track.class_ids.len();
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut start: Option<usize> = None;
-    for frame in 0..frames {
-        let active = track.scores[frame * n_classes + column] as f64 >= threshold;
-        match (active, start) {
-            (true, None) => start = Some(frame),
-            (false, Some(run_start)) => {
-                runs.push((run_start, frame));
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(run_start) = start {
-        runs.push((run_start, frames));
-    }
+    let runs = active_runs(&column_scores(track, column), threshold);
     let spans: Vec<(f64, f64)> = runs
         .iter()
         .map(|(start, end)| (track.boundaries[*start], track.boundaries[*end]))
@@ -1337,6 +1320,24 @@ fn f1_counts(
     (true_positive, false_positive)
 }
 
+/// Precision, recall and F1 from counts, with 0 for an empty denominator.
+fn class_scores(tp: u64, fp: u64, n_reference: u64) -> (f64, f64, f64) {
+    let ratio = |numerator: u64, denominator: u64| {
+        if denominator > 0 {
+            numerator as f64 / denominator as f64
+        } else {
+            0.0
+        }
+    };
+    let (precision, recall) = (ratio(tp, tp + fp), ratio(tp, n_reference));
+    let f1 = if precision + recall > 0.0 {
+        2.0 * precision * recall / (precision + recall)
+    } else {
+        0.0
+    };
+    (precision, recall, f1)
+}
+
 fn f1_at(
     prepared: &PreparedF1,
     tracks: &[ScoreTrack],
@@ -1369,31 +1370,16 @@ fn f1_at(
             let fp = false_positive[index];
             let n_reference = prepared.reference_count[index];
             let fn_ = n_reference.saturating_sub(tp);
-            let precision = if tp + fp > 0 {
-                Some(tp as f64 / (tp + fp) as f64)
-            } else {
-                Some(0.0)
-            };
-            let recall = if n_reference > 0 {
-                Some(tp as f64 / n_reference as f64)
-            } else {
-                Some(0.0)
-            };
-            let f1 = match (precision, recall) {
-                (Some(precision), Some(recall)) if precision + recall > 0.0 => {
-                    Some(2.0 * precision * recall / (precision + recall))
-                }
-                _ => Some(0.0),
-            };
+            let (precision, recall, f1) = class_scores(tp, fp, n_reference);
             ClassIntersectionF1 {
                 class_id: *class_id,
                 n_reference,
                 n_true_positive: tp,
                 n_false_positive: fp,
                 n_false_negative: fn_,
-                precision,
-                recall,
-                f1,
+                precision: Some(precision),
+                recall: Some(recall),
+                f1: Some(f1),
             }
         })
         .collect();
@@ -1402,22 +1388,7 @@ fn f1_at(
     let n_true_positive: u64 = classes.iter().map(|class| class.n_true_positive).sum();
     let n_false_positive: u64 = classes.iter().map(|class| class.n_false_positive).sum();
     let n_false_negative: u64 = classes.iter().map(|class| class.n_false_negative).sum();
-    let precision = if n_true_positive + n_false_positive > 0 {
-        Some(n_true_positive as f64 / (n_true_positive + n_false_positive) as f64)
-    } else {
-        Some(0.0)
-    };
-    let recall = if n_reference > 0 {
-        Some(n_true_positive as f64 / n_reference as f64)
-    } else {
-        Some(0.0)
-    };
-    let f1 = match (precision, recall) {
-        (Some(precision), Some(recall)) if precision + recall > 0.0 => {
-            Some(2.0 * precision * recall / (precision + recall))
-        }
-        _ => Some(0.0),
-    };
+    let (precision, recall, f1) = class_scores(n_true_positive, n_false_positive, n_reference);
     let macro_f1 = if classes.is_empty() {
         None
     } else {
@@ -1435,9 +1406,9 @@ fn f1_at(
         n_true_positive,
         n_false_positive,
         n_false_negative,
-        precision,
-        recall,
-        f1,
+        precision: Some(precision),
+        recall: Some(recall),
+        f1: Some(f1),
         macro_f1,
         threshold,
         classes,
@@ -1476,28 +1447,112 @@ pub fn best_intersection_f1(
 ) -> Result<IntersectionF1Result, ValidationError> {
     config.validate()?;
     let prepared = prepare_f1(references, tracks, recordings)?;
-    let mut thresholds: Vec<f64> = tracks
+    let threshold = best_threshold(&prepared, tracks, config);
+    Ok(f1_at(&prepared, tracks, threshold, config))
+}
+
+/// Lowest distinct score with the highest macro F1.
+///
+/// The counts only change at the scores the sweep reports, so the macro F1 is
+/// evaluated there; between two changes every threshold gives the same value.
+fn best_threshold(
+    prepared: &PreparedF1,
+    tracks: &[ScoreTrack],
+    config: &IntersectionF1Config,
+) -> f64 {
+    let criteria = PsdsConfig {
+        dtc_threshold: config.dtc_threshold,
+        gtc_threshold: config.gtc_threshold,
+        time_decimals: config.time_decimals,
+        ..PsdsConfig::default()
+    };
+    let no_references = RecordingReferences::new(vec![Vec::new(); prepared.classes.len()]);
+    let jobs: Vec<(usize, usize)> = tracks
         .iter()
-        .flat_map(|track| track.scores.iter().map(|score| *score as f64))
+        .enumerate()
+        .flat_map(|(track, data)| (0..data.class_ids.len()).map(move |column| (track, column)))
         .collect();
-    thresholds.sort_by(|left, right| left.total_cmp(right));
-    thresholds.dedup();
-    if thresholds.is_empty() {
-        return Ok(f1_at(&prepared, tracks, f64::INFINITY, config));
-    }
-    let mut best = f1_at(&prepared, tracks, thresholds[0], config);
-    for threshold in thresholds.into_iter().skip(1) {
-        let current = f1_at(&prepared, tracks, threshold, config);
-        let better = match (current.macro_f1, best.macro_f1) {
-            (Some(current), Some(best)) => current > best,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if better {
-            best = current;
+    let per_job = parallel_map(jobs.len(), &|job| {
+        let (track_index, column) = jobs[job];
+        let track = &tracks[track_index];
+        let references = prepared
+            .indexed
+            .get(&track.recording_id)
+            .unwrap_or(&no_references);
+        let index = prepared.class_index[&track.class_ids[column]];
+        // References that pass without any detection (criteria that round to 0).
+        let base = Sweep::new(&track.boundaries, references, index, 0, &criteria).tps;
+        let deltas = track_deltas(
+            &column_scores(track, column),
+            &track.boundaries,
+            references,
+            index,
+            0,
+            &criteria,
+        );
+        (index, base, deltas)
+    });
+
+    let n_classes = prepared.classes.len();
+    let mut counts = vec![(0_i64, 0_i64); n_classes];
+    let mut changes: Vec<(f64, usize, i64, i64)> = Vec::new();
+    for (index, base, deltas) in per_job {
+        counts[index].0 += base;
+        // The change at the highest score is relative to zero, not to `base`.
+        if base != 0 {
+            let highest = deltas.last().map(|(score, _)| *score);
+            changes.push((highest.unwrap_or(f64::INFINITY), index, -base, 0));
         }
+        changes.extend(
+            deltas
+                .into_iter()
+                .map(|(score, delta)| (score, index, delta.tps, delta.fps)),
+        );
     }
-    Ok(best)
+    changes.sort_by(|left, right| right.0.total_cmp(&left.0));
+
+    let class_f1 = |index: usize, (tps, fps): (i64, i64)| {
+        class_scores(tps as u64, fps as u64, prepared.reference_count[index]).2
+    };
+    let mut f1: Vec<f64> = (0..n_classes).map(|i| class_f1(i, counts[i])).collect();
+    let macro_f1 = |f1: &[f64]| f1.iter().sum::<f64>() / n_classes as f64;
+
+    // Thresholds in `(lower, upper]` share their counts; `None` is unbounded.
+    let mut best: Option<(f64, Option<f64>)> = None;
+    let mut consider = |value: f64, lower: Option<f64>| {
+        if best.is_none_or(|(highest, _)| value >= highest) {
+            best = Some((value, lower));
+        }
+    };
+    let highest_score = tracks
+        .iter()
+        .flat_map(|track| track.scores.iter().copied())
+        .fold(f64::NEG_INFINITY, f64::max);
+    if changes
+        .first()
+        .is_none_or(|change| change.0 < highest_score)
+    {
+        // Scores above the first change are thresholds without any change.
+        consider(macro_f1(&f1), changes.first().map(|change| change.0));
+    }
+    let mut position = 0;
+    while position < changes.len() {
+        let score = changes[position].0;
+        while position < changes.len() && changes[position].0 == score {
+            let (_, index, tps, fps) = changes[position];
+            counts[index].0 += tps;
+            counts[index].1 += fps;
+            f1[index] = class_f1(index, counts[index]);
+            position += 1;
+        }
+        consider(macro_f1(&f1), changes.get(position).map(|change| change.0));
+    }
+    let lower = best.expect("at least one interval was considered").1;
+    tracks
+        .iter()
+        .flat_map(|track| track.scores.iter().copied())
+        .filter(|score| lower.is_none_or(|lower| *score > lower))
+        .fold(f64::INFINITY, f64::min)
 }
 
 #[cfg(test)]
@@ -1730,14 +1785,14 @@ mod tests {
                 merge_connected(intervals);
             }
             let references = RecordingReferences::new(by_class.clone());
-            // Few distinct levels give many ties; f32 rounding as in the library.
+            // Few distinct levels give many ties.
             let levels = 1 + rng.below(8);
             let scores: Vec<f64> = (0..frames)
                 .map(|_| {
                     if case % 2 == 0 {
-                        (rng.below(levels) as f64 / levels as f64) as f32 as f64
+                        rng.below(levels) as f64 / levels as f64
                     } else {
-                        rng.unit() as f32 as f64
+                        rng.unit()
                     }
                 })
                 .collect();
@@ -1774,5 +1829,143 @@ mod tests {
             }
         }
         assert!(cases > 10_000);
+    }
+
+    /// Random references and tracks where every class has a reference.
+    fn random_dataset(
+        rng: &mut Rng,
+        n_recordings: u64,
+        n_classes: u64,
+        levels: Option<u64>,
+    ) -> (Vec<Event>, Vec<ScoreTrack>, Vec<Recording>) {
+        let (mut references, mut tracks, mut recordings) = (Vec::new(), Vec::new(), Vec::new());
+        for recording_id in 0..n_recordings as u32 {
+            let frames = 1 + rng.below(20) as usize;
+            let mut boundaries = vec![0.0];
+            for _ in 0..frames {
+                boundaries.push(boundaries.last().unwrap() + 0.05 + rng.unit() * 0.3);
+            }
+            let duration = boundaries[frames];
+            for class_id in 0..n_classes as u32 {
+                let forced = u64::from(recording_id) == u64::from(class_id) % n_recordings;
+                for _ in 0..rng.below(3).max(u64::from(forced)) {
+                    let onset = rng.unit() * duration * 0.9;
+                    references.push(Event {
+                        recording_id,
+                        class_id,
+                        onset,
+                        offset: (onset + 0.01 + rng.unit() * duration).min(duration),
+                    });
+                }
+            }
+            let scores = (0..frames * n_classes as usize)
+                .map(|_| match levels {
+                    Some(levels) => rng.below(levels) as f64 / levels as f64,
+                    None => rng.unit(),
+                })
+                .collect();
+            tracks.push(ScoreTrack {
+                recording_id,
+                class_ids: (0..n_classes as u32).collect(),
+                boundaries,
+                scores,
+            });
+            recordings.push(Recording {
+                recording_id,
+                duration,
+            });
+        }
+        (references, tracks, recordings)
+    }
+
+    #[test]
+    fn selections_match_a_dataset_with_repeated_recordings() {
+        let mut rng = Rng(0x51_7cc1_b727_220a);
+        let (mut defined, mut undefined) = (0, 0);
+        for case in 0..600 {
+            let (n_recordings, n_classes) = (1 + rng.below(6), 1 + rng.below(4));
+            let levels = (case % 2 == 0).then(|| 1 + rng.below(6));
+            let (references, tracks, recordings) =
+                random_dataset(&mut rng, n_recordings, n_classes, levels);
+            for base in [PsdsConfig::default(), PsdsConfig::psds2()] {
+                let config = PsdsConfig {
+                    max_efpr: [100.0, 5000.0][case % 2],
+                    ..base
+                };
+                let statistics =
+                    PsdsStatistics::new(&references, &tracks, &recordings, &config).unwrap();
+                let whole = statistics.result();
+                assert_eq!(statistics.evaluate(&vec![1; recordings.len()]), Some(whole));
+
+                let counts: Vec<u32> = recordings.iter().map(|_| rng.below(4) as u32).collect();
+                let (mut r2, mut t2, mut d2) = (Vec::new(), Vec::new(), Vec::new());
+                for (index, times) in counts.iter().enumerate() {
+                    for _ in 0..*times {
+                        let recording_id = d2.len() as u32;
+                        d2.push(Recording {
+                            recording_id,
+                            ..recordings[index]
+                        });
+                        t2.push(ScoreTrack {
+                            recording_id,
+                            ..tracks[index].clone()
+                        });
+                        r2.extend(
+                            references
+                                .iter()
+                                .filter(|event| event.recording_id == index as u32)
+                                .map(|event| Event {
+                                    recording_id,
+                                    ..*event
+                                }),
+                        );
+                    }
+                }
+                match (statistics.evaluate(&counts), psds(&r2, &t2, &d2, &config)) {
+                    (Some(found), Ok(expected)) => {
+                        assert!((found.psds - expected.psds).abs() < 1e-9, "case {case}");
+                        for (a, b) in found.classes.iter().zip(&expected.classes) {
+                            assert_eq!(a.n_reference, b.n_reference);
+                            assert!((a.psds - b.psds).abs() < 1e-9, "case {case}");
+                        }
+                        defined += 1;
+                    }
+                    (None, Err(_)) => undefined += 1,
+                    (found, expected) => panic!("case {case}: {found:?} against {expected:?}"),
+                }
+            }
+        }
+        assert!(defined > 300 && undefined > 100, "{defined} {undefined}");
+    }
+
+    #[test]
+    fn best_threshold_matches_trying_every_score() {
+        let mut rng = Rng(0xa076_1d64_78bd_642f);
+        for case in 0..1500 {
+            let (n_recordings, n_classes) = (1 + rng.below(4), 1 + rng.below(3));
+            let levels = (case % 2 == 0).then(|| 1 + rng.below(8));
+            let (references, tracks, recordings) =
+                random_dataset(&mut rng, n_recordings, n_classes, levels);
+            let fraction = |rng: &mut Rng| [0.0, 0.1, 0.7, rng.unit()][rng.below(4) as usize];
+            let config = IntersectionF1Config {
+                dtc_threshold: fraction(&mut rng),
+                gtc_threshold: fraction(&mut rng),
+                time_decimals: 6,
+            };
+            let mut scores: Vec<f64> = tracks.iter().flat_map(|t| t.scores.clone()).collect();
+            let mut expected: Option<IntersectionF1Result> = None;
+            for threshold in unique_sorted(&mut scores) {
+                let result =
+                    intersection_f1(&references, &tracks, &recordings, threshold, &config).unwrap();
+                if expected
+                    .as_ref()
+                    .is_none_or(|best| result.macro_f1 > best.macro_f1)
+                {
+                    expected = Some(result);
+                }
+            }
+            let found = best_intersection_f1(&references, &tracks, &recordings, &config).unwrap();
+            assert_eq!(Some(found), expected, "case {case}, {config:?}");
+        }
     }
 }

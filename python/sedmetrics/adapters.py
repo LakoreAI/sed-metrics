@@ -9,6 +9,10 @@ AudioSet strong
     Parquet batches with an ``audio_len`` column and a ``raw_text`` column that
     carries a ``Strong events: (0.000s - 1.435s) Name (/m/xxxx) | ...`` line.
 
+Event tables
+    A TSV/CSV table of events and one of recording durations, the layout of the
+    DCASE Task 4 (DESED) metadata.
+
 Loaders are strict: a row that cannot be parsed, or a missing duration, raises
 instead of being skipped. Optional dependencies are imported only by the loader
 that needs them (``pyarrow`` for AudioSet parquet).
@@ -22,10 +26,12 @@ import tarfile
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from ._tables import read_duration_table, read_reference_table
 from .dataset import Dataset
 
 __all__ = [
     "load_audioset_strong",
+    "load_event_table",
     "load_urban_sed",
     "parse_audioset_strong_events",
     "parse_urban_sed_annotations",
@@ -51,18 +57,20 @@ _STRONG_EVENT_RE = re.compile(
 
 
 def _duration_including_annotations(
-    duration: float, offsets: Iterable[float], context: str
+    duration: float,
+    offsets: Iterable[float],
+    context: str,
+    max_overrun: float = _MAX_ANNOTATION_OVERRUN,
 ) -> float:
     """Extend a nominal clip duration to the latest annotated offset."""
-    for offset in offsets:
-        if offset > duration + _MAX_ANNOTATION_OVERRUN:
-            raise ValueError(
-                f"{context}: an annotated event ends at {offset} s, more than "
-                f"{_MAX_ANNOTATION_OVERRUN} s past the {duration} s clip; "
-                "the annotation looks corrupt"
-            )
-        duration = max(duration, offset)
-    return duration
+    latest = max(offsets, default=duration)
+    if latest > duration + max_overrun:
+        raise ValueError(
+            f"{context}: an annotated event ends at {latest} s, more than "
+            f"{max_overrun} s past the {duration} s clip; "
+            "the annotation looks corrupt"
+        )
+    return max(duration, latest)
 
 
 def _is_metadata_file(name: str) -> bool:
@@ -217,6 +225,9 @@ def load_urban_sed(
     else:
         annotations = list(_iter_urban_sed_directory(_urban_sed_annotations_root(root), split))
         source_kind = f"{root} (split={split})"
+    # An archive is read in stored order: sort, so that `limit` selects the same
+    # clips as in a directory.
+    annotations.sort(key=lambda annotation: annotation[:2])
     if not annotations:
         raise ValueError(f"no URBAN-SED annotations for split {split!r} in {root}")
 
@@ -363,6 +374,9 @@ def load_audioset_strong(
     for path in _audioset_files(root):
         table = parquet.read_table(path, columns=["raw_text", "audio_len"])
         for row_index, row in enumerate(table.to_pylist()):
+            missing = [name for name in ("audio_len", "raw_text") if row[name] is None]
+            if missing:
+                raise ValueError(f"{path.name}#{row_index}: {missing[0]} is null")
             duration = float(row["audio_len"])
             if not math.isfinite(duration) or duration <= 0.0:
                 raise ValueError(f"{path.name}#{row_index}: invalid duration {duration}")
@@ -377,11 +391,11 @@ def load_audioset_strong(
                         f"{path.name}#{row_index}: event {name!r} "
                         f"[{onset}, {offset}) is not a positive interval"
                     )
-                # Annotations live on the original segment timeline; keep them
-                # by extending the duration instead of dropping labelled audio.
-                duration = _duration_including_annotations(
-                    duration, [offset], f"{path.name}#{row_index} ({name!r})"
-                )
+            # Annotations live on the original segment timeline; keep them by
+            # extending the duration instead of dropping labelled audio.
+            duration = _duration_including_annotations(
+                duration, (event[1] for event in events), f"{path.name}#{row_index}"
+            )
             rows.append((f"{path.stem}#{row_index}", duration, events))
             if limit is not None and len(rows) >= limit:
                 break
@@ -410,4 +424,73 @@ def load_audioset_strong(
         durations=durations,
         class_names={class_id: mid_names[mid] for mid, class_id in mid_ids.items()},
         recording_names=recording_names,
+    )
+
+
+# --- Event tables ------------------------------------------------------------
+
+
+def load_event_table(
+    references: str | Path,
+    durations: str | Path,
+    *,
+    name: str = "event-table",
+    max_overrun: float = 0.0,
+) -> Dataset:
+    """Load references and durations from two TSV/CSV tables.
+
+    Parameters
+    ----------
+    references:
+        One event per row, with the column names of
+        :func:`sedmetrics.report.read_event_table`, for example ``filename``,
+        ``onset``, ``offset`` and ``event_label``. A row that names only a
+        recording marks it as empty.
+    durations:
+        Columns ``filename`` (or another recording alias) and ``duration`` in
+        seconds. It lists every evaluated recording, including empty ones.
+    name:
+        Dataset name for reports.
+    max_overrun:
+        Largest accepted end of an event past its recording, in seconds. The
+        duration is then extended to that end. 0 rejects such events.
+
+    Notes
+    -----
+    Recording and class ids follow the sorted names.
+    """
+    events = read_reference_table(references)
+    seconds = read_duration_table(durations)
+    if not seconds:
+        raise ValueError(f"{durations}: no recordings")
+    if not (math.isfinite(max_overrun) and max_overrun >= 0.0):
+        raise ValueError(f"max_overrun must be finite and nonnegative, got {max_overrun}")
+    offsets: dict[str, list[float]] = {recording: [] for recording in seconds}
+    for recording, label, onset, offset in events:
+        if recording not in offsets:
+            raise ValueError(f"{durations}: no duration for recording {recording!r}")
+        if not (0.0 <= onset < offset < math.inf):
+            raise ValueError(
+                f"{references}: event {label!r} [{onset}, {offset}) of {recording!r} "
+                "is not a positive interval"
+            )
+        offsets[recording].append(offset)
+
+    recording_ids = {recording: index for index, recording in enumerate(sorted(seconds))}
+    class_ids = {label: index for index, label in enumerate(sorted({e[1] for e in events}))}
+    return Dataset(
+        name=name,
+        source=f"{references}; {durations}",
+        references=tuple(
+            (recording_ids[recording], class_ids[label], onset, offset)
+            for recording, label, onset, offset in events
+        ),
+        durations={
+            index: _duration_including_annotations(
+                seconds[recording], offsets[recording], recording, max_overrun
+            )
+            for recording, index in recording_ids.items()
+        },
+        class_names={index: label for label, index in class_ids.items()},
+        recording_names={index: recording for recording, index in recording_ids.items()},
     )

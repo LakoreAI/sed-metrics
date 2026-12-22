@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from ._native import (
@@ -17,9 +18,12 @@ from ._native import (
     merge_psds as _merge_psds,
     psds as _psds,
 )
+from ._tracks import score_tracks
 
 __all__ = [
     "ClassPsds",
+    "PSDS1",
+    "PSDS2",
     "PsdsResult",
     "PiPsdsResult",
     "best_fscore",
@@ -30,6 +34,18 @@ __all__ = [
 
 ScoreSeries = Mapping[Any, Sequence[float]]
 """``{class: per-frame scores}`` for one recording."""
+
+PSDS1: Mapping[str, Any] = MappingProxyType(
+    {"dtc_threshold": 0.7, "gtc_threshold": 0.7, "cttc_threshold": None,
+     "alpha_ct": 0.0, "alpha_st": 1.0, "max_efpr": 100.0, "unit": "hour"}
+)
+"""DCASE PSDS1 options, also the defaults: ``psds(..., **PSDS1)``."""
+
+PSDS2: Mapping[str, Any] = MappingProxyType(
+    {"dtc_threshold": 0.1, "gtc_threshold": 0.1, "cttc_threshold": 0.3,
+     "alpha_ct": 0.5, "alpha_st": 1.0, "max_efpr": 100.0, "unit": "hour"}
+)
+"""DCASE PSDS2 options: ``psds(..., **PSDS2)``."""
 
 
 @dataclass(frozen=True)
@@ -116,7 +132,8 @@ def psds(
     scores:
         ``{recording_id: (boundaries, {class_id: per_frame_scores})}``.
         ``boundaries`` has one more entry than there are frames; frame ``i``
-        covers ``[boundaries[i], boundaries[i+1])``. Scores must be finite and
+        covers ``[boundaries[i], boundaries[i+1])``. Scores may be NumPy arrays,
+        which convert fastest, or any sequence of numbers. They must be finite and
         identical in length to the number of frames. Every scored class must
         have at least one reference event, and the class sets must match.
         Each recording needs a track spanning zero to its duration with all
@@ -159,7 +176,7 @@ def psds(
     True
     """
     return _psds(
-        _score_tracks(scores),
+        score_tracks(scores),
         references,
         dict(recordings),
         dtc_threshold=dtc_threshold,
@@ -171,31 +188,6 @@ def psds(
         time_decimals=time_decimals,
         unit=unit,
     )
-
-
-def _score_tracks(
-    scores: Mapping[Any, tuple[Sequence[float], ScoreSeries]],
-) -> list[tuple[int, list[int], list[float], list[float]]]:
-    tracks: list[tuple[int, list[int], list[float], list[float]]] = []
-    for recording_id, (boundaries, columns) in scores.items():
-        class_ids = list(columns)
-        series = [columns[class_id] for class_id in class_ids]
-        lengths = {len(values) for values in series}
-        if len(lengths) > 1:
-            raise ValueError(
-                f"recording {recording_id}: class score series have different lengths"
-            )
-        # Row-major [frames, classes] layout, as the Rust score track expects.
-        flat = [float(value) for frame in zip(*series, strict=True) for value in frame]
-        tracks.append(
-            (
-                recording_id,
-                class_ids,
-                [float(boundary) for boundary in boundaries],
-                flat,
-            )
-        )
-    return tracks
 
 
 def fscore(
@@ -220,7 +212,7 @@ def fscore(
     defined per-class values), ``threshold``, ``classes`` and ``config``.
     """
     return _intersection_f1(
-        _score_tracks(scores),
+        score_tracks(scores),
         references,
         dict(recordings),
         float(threshold),
@@ -246,7 +238,7 @@ def best_fscore(
     ``threshold``.
     """
     return _best_intersection_f1(
-        _score_tracks(scores),
+        score_tracks(scores),
         references,
         dict(recordings),
         dtc_threshold=dtc_threshold,

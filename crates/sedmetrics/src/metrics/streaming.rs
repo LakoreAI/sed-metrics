@@ -22,6 +22,47 @@ pub struct CreateAlert {
     pub latest_audio_used: Option<f64>,
 }
 
+/// Settings of the experimental protocol. All times are in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamingConfig {
+    /// Evaluated class vocabulary; nonempty, without repetition.
+    pub class_ids: Vec<u32>,
+    /// Longest delay after the onset at which an alert can match.
+    pub matching_window: f64,
+    /// Delays at which recall is reported.
+    pub deadlines: Vec<f64>,
+    /// Upper limit of the area under deadline recall.
+    pub horizon: f64,
+    /// Added to the window and to the deadlines to absorb floating-point
+    /// rounding; 0 compares exactly. An alert before the onset never matches.
+    pub time_tolerance: f64,
+}
+
+/// Counts and rates of one class.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassStreaming {
+    /// Class identity.
+    pub class_id: u32,
+    /// Total references.
+    pub n_reference: usize,
+    /// References whose entire matching window was observed.
+    pub n_observed: usize,
+    /// References with windows truncated by clip end.
+    pub n_censored: usize,
+    /// Matches to fully observed references.
+    pub n_matched: usize,
+    /// Matches to censored references.
+    pub n_censored_matched: usize,
+    /// Unmatched CREATE alerts.
+    pub n_false_alerts: usize,
+    /// Recall at each requested deadline.
+    pub deadline_recall: Vec<Option<f64>>,
+    /// Normalized area under deadline recall.
+    pub audr: Option<f64>,
+    /// Unmatched alerts per hour of all evaluated audio.
+    pub false_alerts_per_hour: Option<f64>,
+}
+
 /// Result for fixed assignment, including censored counts and exposure.
 #[derive(Debug, Clone)]
 pub struct StreamingResult {
@@ -49,6 +90,8 @@ pub struct StreamingResult {
     pub delays: Vec<f64>,
     /// Matched `(reference index, alert index)` pairs including censored events.
     pub matches: Vec<(usize, usize)>,
+    /// The same counts and rates per class, in vocabulary order.
+    pub classes: Vec<ClassStreaming>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -199,11 +242,16 @@ pub fn evaluate_streaming(
     references: &[Event],
     alerts: &[CreateAlert],
     recordings: &[Recording],
-    class_ids: &[u32],
-    window: f64,
-    deadlines: &[f64],
-    horizon: f64,
+    config: &StreamingConfig,
 ) -> Result<StreamingResult, String> {
+    let StreamingConfig {
+        class_ids,
+        matching_window,
+        deadlines,
+        horizon,
+        time_tolerance,
+    } = config;
+    let (window, horizon, tolerance) = (*matching_window, *horizon, *time_tolerance);
     validate_recordings(recordings).map_err(|e| e.to_string())?;
     validate_events(references, Some(recordings)).map_err(|e| e.to_string())?;
     let vocabulary: BTreeSet<u32> = class_ids.iter().copied().collect();
@@ -229,6 +277,10 @@ pub fn evaluate_streaming(
             "window and horizon must be positive and deadlines nonnegative and finite".into(),
         );
     }
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err("time_tolerance must be finite and nonnegative".into());
+    }
+    let window = window + tolerance;
     let durations: BTreeMap<u32, f64> = recordings
         .iter()
         .map(|r| (r.recording_id, r.duration))
@@ -265,7 +317,6 @@ pub fn evaluate_streaming(
         }
     }
     let nr = references.len();
-    let na = alerts.len();
     let mut groups: BTreeMap<(u32, u32), (Vec<usize>, Vec<usize>)> = BTreeMap::new();
     for (i, r) in references.iter().enumerate() {
         groups
@@ -306,61 +357,122 @@ pub fn evaluate_streaming(
     for &(reference, alert) in &matches {
         alert_of[reference] = Some(alert);
     }
-    let mut delays = Vec::new();
-    let mut censored = 0;
-    let mut censored_matched = 0;
-    let mut matched_total = 0;
-    for (i, r) in references.iter().enumerate() {
-        let truncated = r.onset + window > durations[&r.recording_id];
-        if truncated {
-            censored += 1;
-        }
-        if let Some(j) = alert_of[i] {
-            matched_total += 1;
-            if truncated {
-                censored_matched += 1;
-            } else {
-                delays.push(alerts[j].emitted_at - r.onset);
-            }
-        }
-    }
-    let observed = nr - censored;
     let exposure: f64 = recordings.iter().map(|r| r.duration).sum();
     if !exposure.is_finite() {
         return Err("total exposure must be finite".into());
     }
-    let recall = deadlines
-        .iter()
-        .map(|t| {
-            (observed > 0)
-                .then(|| delays.iter().filter(|d| **d <= *t).count() as f64 / observed as f64)
-        })
-        .collect();
-    let audr = (observed > 0).then(|| {
-        delays
-            .iter()
-            .map(|d| (1.0 - d / horizon).max(0.0))
-            .sum::<f64>()
-            / observed as f64
-    });
-    let false_rate = (exposure > 0.0).then(|| (na - matched_total) as f64 / exposure * 3600.0);
-    if false_rate.is_some_and(|value| !value.is_finite()) {
+
+    // One cohort per class, then the pooled one.
+    let slot: BTreeMap<u32, usize> = class_ids.iter().enumerate().map(|(i, c)| (*c, i)).collect();
+    let mut cohorts = vec![Cohort::default(); class_ids.len()];
+    let mut total = Cohort::default();
+    for alert in alerts {
+        total.alerts += 1;
+        cohorts[slot[&alert.class_id]].alerts += 1;
+    }
+    for (i, r) in references.iter().enumerate() {
+        // A window that ends with the recording is fully observed.
+        let truncated = r.onset + matching_window > durations[&r.recording_id] + tolerance;
+        let delay = alert_of[i].map(|j| alerts[j].emitted_at - r.onset);
+        total.add(truncated, delay);
+        cohorts[slot[&r.class_id]].add(truncated, delay);
+    }
+    if total
+        .false_alerts_per_hour(exposure)
+        .is_some_and(|v| !v.is_finite())
+    {
         return Err("false-alert rate is not finite".into());
     }
+    let classes = class_ids
+        .iter()
+        .zip(&cohorts)
+        .map(|(class_id, cohort)| ClassStreaming {
+            class_id: *class_id,
+            n_reference: cohort.references,
+            n_observed: cohort.observed(),
+            n_censored: cohort.censored,
+            n_matched: cohort.delays.len(),
+            n_censored_matched: cohort.censored_matched,
+            n_false_alerts: cohort.false_alerts(),
+            deadline_recall: cohort.deadline_recall(deadlines, tolerance),
+            audr: cohort.audr(horizon),
+            false_alerts_per_hour: cohort.false_alerts_per_hour(exposure),
+        })
+        .collect();
     Ok(StreamingResult {
-        n_reference: nr,
-        n_observed: observed,
-        n_censored: censored,
-        n_matched: delays.len(),
-        n_censored_matched: censored_matched,
-        n_false_alerts: na - matched_total,
+        n_reference: total.references,
+        n_observed: total.observed(),
+        n_censored: total.censored,
+        n_matched: total.delays.len(),
+        n_censored_matched: total.censored_matched,
+        n_false_alerts: total.false_alerts(),
         exposure_seconds: exposure,
-        deadline_recall: recall,
-        audr,
-        false_alerts_per_hour: false_rate,
-        delays,
+        deadline_recall: total.deadline_recall(deadlines, tolerance),
+        audr: total.audr(horizon),
+        false_alerts_per_hour: total.false_alerts_per_hour(exposure),
+        delays: total.delays,
         matches,
+        classes,
     })
+}
+
+/// References and alerts of one class, or of all of them.
+#[derive(Debug, Clone, Default)]
+struct Cohort {
+    references: usize,
+    censored: usize,
+    censored_matched: usize,
+    alerts: usize,
+    /// Delays of matched, fully observed references.
+    delays: Vec<f64>,
+}
+
+impl Cohort {
+    fn add(&mut self, truncated: bool, delay: Option<f64>) {
+        self.references += 1;
+        self.censored += usize::from(truncated);
+        match (truncated, delay) {
+            (true, Some(_)) => self.censored_matched += 1,
+            (false, Some(delay)) => self.delays.push(delay),
+            (_, None) => {}
+        }
+    }
+
+    fn observed(&self) -> usize {
+        self.references - self.censored
+    }
+
+    fn false_alerts(&self) -> usize {
+        self.alerts - self.delays.len() - self.censored_matched
+    }
+
+    fn deadline_recall(&self, deadlines: &[f64], tolerance: f64) -> Vec<Option<f64>> {
+        let observed = self.observed();
+        deadlines
+            .iter()
+            .map(|deadline| {
+                (observed > 0).then(|| {
+                    let limit = deadline + tolerance;
+                    self.delays.iter().filter(|d| **d <= limit).count() as f64 / observed as f64
+                })
+            })
+            .collect()
+    }
+
+    fn audr(&self, horizon: f64) -> Option<f64> {
+        let observed = self.observed();
+        (observed > 0).then(|| {
+            self.delays
+                .iter()
+                .map(|d| (1.0 - d / horizon).max(0.0))
+                .sum::<f64>()
+                / observed as f64
+        })
+    }
+
+    fn false_alerts_per_hour(&self, exposure: f64) -> Option<f64> {
+        (exposure > 0.0).then(|| self.false_alerts() as f64 / exposure * 3600.0)
+    }
 }
 
 #[cfg(test)]
@@ -368,6 +480,16 @@ mod tests {
     //! The component-wise matching against the table over the whole group.
 
     use super::*;
+
+    fn config(matching_window: f64, deadline: f64, horizon: f64) -> StreamingConfig {
+        StreamingConfig {
+            class_ids: vec![0],
+            matching_window,
+            deadlines: vec![deadline],
+            horizon,
+            time_tolerance: 0.0,
+        }
+    }
 
     /// The matching as it was computed before components: one table over every
     /// reference and alert of the group.
@@ -502,7 +624,7 @@ mod tests {
                 .collect();
             let window: f64 = [0.25, 0.5, 1.0, 3.0][case % 4];
             let result =
-                evaluate_streaming(&references, &alerts, &recordings, &[0], window, &[1.0], 5.0)
+                evaluate_streaming(&references, &alerts, &recordings, &config(window, 1.0, 5.0))
                     .expect("valid input");
             assert_eq!(
                 result.matches,
@@ -539,7 +661,7 @@ mod tests {
                 latest_audio_used: None,
             })
             .collect();
-        let result = evaluate_streaming(&references, &alerts, &recordings, &[0], 1.0, &[0.5], 1.0)
+        let result = evaluate_streaming(&references, &alerts, &recordings, &config(1.0, 0.5, 1.0))
             .expect("valid input");
         assert_eq!(result.n_matched, n);
         assert_eq!(result.n_false_alerts, 0);

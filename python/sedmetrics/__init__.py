@@ -11,7 +11,7 @@ try:
 except PackageNotFoundError:  # running from a source tree without installation
     __version__ = "0.0.0"
 
-from . import adapters, event, frame, psds, report, segment
+from . import adapters, bootstrap, diagnostics, event, frame, postprocessing, psds, report, segment
 from ._native import (
     ClassEventF1,
     ClassPsds,
@@ -36,8 +36,11 @@ __all__ = [
     "ValidationError",
     "__version__",
     "adapters",
+    "bootstrap",
+    "diagnostics",
     "event",
     "frame",
+    "postprocessing",
     "psds",
     "report",
     "segment",

@@ -19,6 +19,7 @@ fn config(onset_collar: f64, offset_collar: f64, offset_ratio: f64) -> EventF1Co
             offset_collar,
             offset_ratio,
             evaluate_offset: true,
+            time_tolerance: 0.0,
         },
         average: Averaging::Micro,
     }
@@ -420,6 +421,7 @@ fn matching_cardinality_matches_a_brute_force_oracle() {
         offset_collar: 0.3,
         offset_ratio: 0.1,
         evaluate_offset: true,
+        time_tolerance: 0.0,
     };
 
     for trial in 0..200 {
@@ -474,4 +476,20 @@ fn substitution_error_rate_follows_the_event_convention() {
     assert_close(result.deletion_rate, 0.0, "deletion rate");
     assert_close(result.insertion_rate, 0.0, "insertion rate");
     assert_close(result.error_rate, 0.5, "error rate");
+}
+
+#[test]
+fn time_tolerance_accepts_differences_that_only_rounding_pushes_out() {
+    // 1.2 - 1.0 is 0.19999999999999996, but 0.5 - 0.3 is 0.2 and 0.8 - 0.6 is
+    // 0.20000000000000007: the same nominal 0.2 s passes or fails by rounding.
+    let references = [event(0, 0, 0.6, 5.0)];
+    let predictions = [event(0, 0, 0.8, 5.0)];
+    let exact = config(0.2, 0.2, 0.2);
+    assert_eq!(run(&references, &predictions, &exact).n_correct, 0);
+    let mut tolerant = exact;
+    tolerant.collar.time_tolerance = 1e-9;
+    assert_eq!(run(&references, &predictions, &tolerant).n_correct, 1);
+    let mut invalid = exact;
+    invalid.collar.time_tolerance = -1.0;
+    assert!(event_f1(&references, &predictions, &invalid, None).is_err());
 }

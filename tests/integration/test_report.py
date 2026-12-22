@@ -61,6 +61,7 @@ def test_evaluate_forwards_metric_options(tmp_path: Path) -> None:
         "offset_collar": 0.2,
         "offset_ratio": 0.2,
         "evaluate_offset": True,
+        "time_tolerance": 0.0,
         "average": "macro",
     }
 

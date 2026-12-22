@@ -1,6 +1,6 @@
 import pytest
 
-sk = pytest.importorskip("sklearn.metrics")
+sk = pytest.importorskip("sklearn.metrics", exc_type=ImportError)
 from sedmetrics import frame
 
 

@@ -15,6 +15,10 @@ use super::event::Averaging;
 pub struct SegmentConfig {
     /// Segment length in seconds. Must be finite and positive.
     pub segment_length: f64,
+    /// Overlap in seconds up to which an event does not activate a segment.
+    /// Absorbs rounding when boundaries are not exact in binary; must be
+    /// nonnegative and below half a segment. 0 compares exactly.
+    pub time_tolerance: f64,
     /// Class aggregation for the reported ratios.
     pub average: Averaging,
 }
@@ -24,6 +28,7 @@ impl Default for SegmentConfig {
     fn default() -> Self {
         Self {
             segment_length: 1.0,
+            time_tolerance: 0.0,
             average: Averaging::Micro,
         }
     }
@@ -38,7 +43,23 @@ impl SegmentConfig {
                 value: self.segment_length,
             });
         }
+        if !(self.time_tolerance >= 0.0 && self.time_tolerance < self.segment_length / 2.0) {
+            return Err(ValidationError::InvalidParameter {
+                field: "time_tolerance",
+                value: self.time_tolerance,
+            });
+        }
         Ok(())
+    }
+
+    /// Segment holding `onset`.
+    fn first_segment(&self, onset: f64) -> i64 {
+        ((onset + self.time_tolerance) / self.segment_length).floor() as i64
+    }
+
+    /// Number of segments up to `offset`.
+    fn segments_until(&self, offset: f64) -> i64 {
+        ((offset - self.time_tolerance) / self.segment_length).ceil() as i64
     }
 }
 
@@ -113,14 +134,15 @@ pub struct SegmentResult {
 /// Half-open segment ranges `[start, end)` in segment indices.
 type Ranges = Vec<(i64, i64)>;
 
-fn to_ranges(times: &[(f64, f64)], segment_length: f64, n_segments: i64) -> Ranges {
+fn to_ranges(times: &[(f64, f64)], config: &SegmentConfig, n_segments: i64) -> Ranges {
     let mut ranges: Ranges = Vec::with_capacity(times.len());
     for &(onset, offset) in times {
         // Reference protocol: floor the onset and ceil the offset, so a segment
         // is active when any part of it is covered and a shared endpoint alone
         // does not activate one.
-        let start = ((onset / segment_length).floor() as i64).max(0);
-        let end = ((offset / segment_length).ceil() as i64).min(n_segments);
+        let start = config.first_segment(onset).min(n_segments - 1).max(0);
+        // An event shorter than the tolerance still activates its segment.
+        let end = config.segments_until(offset).max(start + 1).min(n_segments);
         if start < end {
             ranges.push((start, end));
         }
@@ -239,12 +261,12 @@ pub fn segment_metrics(
                 .map(|(_, offset)| *offset)
                 .fold(0.0, f64::max),
         };
-        let segments = (length / config.segment_length).ceil() as i64;
+        let segments = config.segments_until(length).max(1);
 
         let mut delta: BTreeMap<i64, Delta> = BTreeMap::new();
         for (class_id, (reference_times, prediction_times)) in classes {
-            let reference_ranges = to_ranges(reference_times, config.segment_length, segments);
-            let prediction_ranges = to_ranges(prediction_times, config.segment_length, segments);
+            let reference_ranges = to_ranges(reference_times, config, segments);
+            let prediction_ranges = to_ranges(prediction_times, config, segments);
             let shared = intersections(&reference_ranges, &prediction_ranges);
             let true_positives = total_length(&shared);
 
@@ -338,9 +360,7 @@ pub fn segment_metrics(
     let n_segments: u64 = match recordings {
         Some(recordings) => recordings
             .iter()
-            .map(|recording| {
-                ((recording.duration / config.segment_length).ceil() as i64).max(0) as u64
-            })
+            .map(|recording| config.segments_until(recording.duration).max(1) as u64)
             .sum(),
         None => by_recording
             .values()
@@ -350,7 +370,7 @@ pub fn segment_metrics(
                     .flat_map(|(reference, predicted)| reference.iter().chain(predicted))
                     .map(|(_, offset)| *offset)
                     .fold(0.0, f64::max);
-                ((length / config.segment_length).ceil() as i64).max(0) as u64
+                config.segments_until(length).max(1) as u64
             })
             .sum(),
     };

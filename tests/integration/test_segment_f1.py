@@ -28,7 +28,7 @@ def test_hand_computed_segment_result() -> None:
     assert result.error_rate == pytest.approx(0.4)
     assert result.n_segments == 10
     assert [stats.class_id for stats in result.classes] == [0, 1]
-    assert result.config == {"segment_length": 1.0, "average": "micro"}
+    assert result.config == {"segment_length": 1.0, "time_tolerance": 0.0, "average": "micro"}
 
 
 def test_substitution_counts_one_segment_but_two_class_errors() -> None:

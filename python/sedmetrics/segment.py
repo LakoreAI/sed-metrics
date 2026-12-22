@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Protocol, Union
 
-from ._native import ClassSegmentMetrics, SegmentResult, frame_binary, segment_f1 as _segment_f1
+from ._native import ClassSegmentMetrics, SegmentResult, frame_binary, partial_auroc, segment_f1 as _segment_f1
 from .dataset import _unpack
 
 __all__ = ["ClassSegmentMetrics", "SegmentResult", "ap_auroc", "f1"]
@@ -32,6 +32,7 @@ def f1(
     predictions: Iterable[EventInput],
     *,
     segment_length: float = 1.0,
+    time_tolerance: float = 0.0,
     average: str = "micro",
     recordings: Mapping[int, float] | None = None,
 ) -> SegmentResult:
@@ -49,6 +50,10 @@ def f1(
         Iterables of events in the same spellings as :func:`sedmetrics.event.f1`.
     segment_length:
         Segment length in seconds (default 1.0, the DCASE baseline).
+    time_tolerance:
+        Overlap in seconds up to which an event does not activate a segment, for
+        example ``1e-9``. It absorbs rounding when the boundaries are not exact
+        in binary; the default 0 compares exactly.
     average:
         ``"micro"`` (pool counts over classes, default) or ``"macro"`` (mean of
         per-class ratios over the classes where the ratio is defined).
@@ -84,6 +89,7 @@ def f1(
         references,
         predictions,
         segment_length=segment_length,
+        time_tolerance=time_tolerance,
         average=average,
         recordings=None if recordings is None else dict(recordings),
     )
@@ -95,6 +101,8 @@ def ap_auroc(
     *,
     recordings: Mapping[int, float],
     segment_length: float = 1.0,
+    max_fpr: float | None = None,
+    time_tolerance: float = 0.0,
 ) -> dict[str, Any]:
     """Segment-based average precision and AUROC from score tracks.
 
@@ -117,6 +125,12 @@ def ap_auroc(
         ``{recording_id: duration_seconds}``.
     segment_length:
         Segment length in seconds (default 1.0).
+    max_fpr:
+        Also report ``partial_auroc``: the area under the ROC curve up to this
+        false-positive rate, divided by it. A random ranking scores
+        ``max_fpr / 2``.
+    time_tolerance:
+        As in :func:`f1`; also applied to the overlap of frames and segments.
 
     Returns
     -------
@@ -129,6 +143,10 @@ def ap_auroc(
 
     if not isfinite(segment_length) or segment_length <= 0:
         raise ValueError("segment_length must be finite and positive")
+    if not 0 <= time_tolerance < segment_length / 2:
+        raise ValueError("time_tolerance must be nonnegative and below half a segment")
+    if max_fpr is not None and not 0 < max_fpr <= 1:
+        raise ValueError("max_fpr must be in (0, 1]")
     if not recordings or set(scores) != set(recordings):
         raise ValueError("scores must contain exactly one track per recording")
 
@@ -156,14 +174,15 @@ def ap_auroc(
         frame_count = len(boundaries) - 1
         if any(len(series) != frame_count for series in columns.values()):
             raise ValueError("score series length must match frame count")
-        segment_count = ceil(duration / segment_length)
+        segment_count = max(ceil((duration - time_tolerance) / segment_length), 1)
         for class_id, series in columns.items():
             events = grouped.get((recording_id, class_id), [])
             labels: list[bool] = []
             values: list[float] = []
             for segment in range(segment_count):
                 start = segment * segment_length
-                end = start + segment_length
+                end = start + segment_length - time_tolerance
+                start += time_tolerance
                 labels.append(any(onset < end and offset > start for _, _, onset, offset in events))
                 first = _bisect_right(boundaries, start) - 1
                 last = _bisect_left(boundaries, end) - 1
@@ -180,28 +199,33 @@ def ap_auroc(
     if any(class_id not in vocabulary for _, class_id, _, _ in refs):
         raise ValueError("reference contains a class absent from the score vocabulary")
 
-    names = ("average_precision", "auroc")
-    classes = {}
-    for class_id in sorted(vocabulary):
-        result = frame_binary(
-            labels_by_class[class_id],
-            scores_by_class[class_id],
-            [1.0] * len(labels_by_class[class_id]),
-            0.5,
-        )
-        classes[class_id] = {name: result[name] for name in names}
+    names = ["average_precision", "auroc"]
+    if max_fpr is not None:
+        names.append("partial_auroc")
+
+    def ranking(labels: list[bool], values: list[float]) -> dict[str, float | None]:
+        result = frame_binary(labels, values, [1.0] * len(labels), 0.5)
+        if max_fpr is not None:
+            result["partial_auroc"] = partial_auroc(labels, values, max_fpr)
+        return {name: result[name] for name in names}
+
+    classes = {
+        class_id: ranking(labels_by_class[class_id], scores_by_class[class_id])
+        for class_id in sorted(vocabulary)
+    }
     labels = [value for class_id in sorted(vocabulary) for value in labels_by_class[class_id]]
     values = [value for class_id in sorted(vocabulary) for value in scores_by_class[class_id]]
-    micro = frame_binary(labels, values, [1.0] * len(labels), 0.5)
     macro = {}
     for name in names:
         defined = [result[name] for result in classes.values() if result[name] is not None]
         macro[name] = sum(defined) / len(defined) if defined else None
     return {
         "classes": classes,
-        "micro": {name: micro[name] for name in names},
+        "micro": ranking(labels, values),
         "macro": macro,
         "segment_length": segment_length,
+        "max_fpr": max_fpr,
+        "time_tolerance": time_tolerance,
         "specification": "segment_ranking/1",
     }
 

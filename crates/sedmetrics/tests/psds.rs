@@ -13,7 +13,7 @@ fn track(
     recording_id: u32,
     class_ids: Vec<u32>,
     boundaries: Vec<f64>,
-    scores: Vec<f32>,
+    scores: Vec<f64>,
 ) -> ScoreTrack {
     ScoreTrack {
         recording_id,
@@ -145,7 +145,10 @@ fn class_vocabulary_must_match() {
     }];
 
     let error = psds(&references, &tracks, &recordings, &config()).unwrap_err();
-    assert!(matches!(error, ValidationError::ClassVocabularyMismatch));
+    assert!(matches!(
+        error,
+        ValidationError::ClassVocabularyMismatch { .. }
+    ));
 }
 
 #[test]
@@ -158,7 +161,10 @@ fn a_class_without_references_is_rejected() {
     }];
     // Remove the only reference by using a class the track does not score.
     let error = psds(&[], &tracks, &recordings, &config()).unwrap_err();
-    assert!(matches!(error, ValidationError::ClassVocabularyMismatch));
+    assert!(matches!(
+        error,
+        ValidationError::ClassVocabularyMismatch { .. }
+    ));
 
     let error = psds(&references, &tracks, &recordings, &config());
     assert!(error.is_ok());
@@ -172,7 +178,7 @@ fn malformed_score_tracks_are_rejected() {
         duration: 2.0,
     }];
 
-    let non_finite = [track(0, vec![0], vec![0.0, 2.0], vec![f32::NAN])];
+    let non_finite = [track(0, vec![0], vec![0.0, 2.0], vec![f64::NAN])];
     assert!(matches!(
         psds(&references, &non_finite, &recordings, &config()).unwrap_err(),
         ValidationError::InvalidScoreTrack { .. }

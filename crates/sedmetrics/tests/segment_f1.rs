@@ -12,6 +12,7 @@ fn event(recording_id: u32, class_id: u32, onset: f64, offset: f64) -> Event {
 fn config(segment_length: f64) -> SegmentConfig {
     SegmentConfig {
         segment_length,
+        time_tolerance: 0.0,
         average: Averaging::Micro,
     }
 }
@@ -209,4 +210,32 @@ fn class_totals_pool_over_recordings() {
     assert_eq!(result.n_true_positive, 2);
     assert_eq!(result.n_segments, 4);
     assert_eq!(result.f1, Some(1.0));
+}
+
+#[test]
+fn time_tolerance_keeps_decimal_boundaries_on_their_segment() {
+    let events = [Event {
+        recording_id: 0,
+        class_id: 0,
+        onset: 0.3,
+        offset: 0.4,
+    }];
+    let count = |time_tolerance: f64| {
+        let config = SegmentConfig {
+            time_tolerance,
+            ..config(0.1)
+        };
+        segment_metrics(&events, &events, &config, None)
+            .unwrap()
+            .n_reference
+    };
+    assert_eq!(count(0.0), 2); // 0.3 / 0.1 is 2.9999999999999996
+    assert_eq!(count(1e-9), 1);
+    for invalid in [-1e-9, 0.05, f64::NAN] {
+        let config = SegmentConfig {
+            time_tolerance: invalid,
+            ..config(0.1)
+        };
+        assert!(segment_metrics(&events, &events, &config, None).is_err());
+    }
 }

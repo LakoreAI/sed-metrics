@@ -182,6 +182,28 @@ class Dataset:
             )
         return encoded
 
+    def encode_scores(
+        self, scores: Mapping[Any, Any]
+    ) -> dict[int, tuple[Any, dict[int, Any]]]:
+        """Map the recordings and classes of score tracks to ids.
+
+        Raises for unknown names, and when a name and an id address the same
+        recording or class twice.
+        """
+        resolved: dict[int, tuple[Any, dict[int, Any]]] = {}
+        for recording, (boundaries, columns) in scores.items():
+            recording_id = self.recording_id(recording)
+            if recording_id in resolved:
+                raise ValueError(f"duplicate recording {recording!r} after name resolution")
+            by_id: dict[int, Any] = {}
+            for klass, series in columns.items():
+                class_id = self.class_id(klass)
+                if class_id in by_id:
+                    raise ValueError(f"duplicate class {klass!r} after name resolution")
+                by_id[class_id] = series
+            resolved[recording_id] = (boundaries, by_id)
+        return resolved
+
     def psds(self, scores: Mapping[Any, Any], **kwargs: Any):
         """PSDS of per-frame ``scores`` against this dataset.
 
@@ -191,16 +213,9 @@ class Dataset:
         """
         from .psds import psds
 
-        resolved: dict[int, tuple[Any, dict[int, Any]]] = {}
-        for recording, payload in scores.items():
-            boundaries, columns = payload
-            resolved[self.recording_id(recording)] = (
-                boundaries,
-                {self.class_id(name): series for name, series in columns.items()},
-            )
         return psds(
             self.references,
-            resolved,
+            self.encode_scores(scores),
             recordings=self.durations,
             **kwargs,
         )

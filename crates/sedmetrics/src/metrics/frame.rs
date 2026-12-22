@@ -149,6 +149,52 @@ pub fn frame_metrics(
     })
 }
 
+/// Area under the ROC curve up to a false-positive rate of `max_fpr`, divided
+/// by `max_fpr`.
+///
+/// The curve is linear between operating points, as in [`FrameResult::auroc`],
+/// also where `max_fpr` cuts it. The value is not standardised: a random ranking
+/// scores `max_fpr / 2`. `None` without positive and negative labels.
+pub fn partial_auroc(
+    labels: &[bool],
+    scores: &[f64],
+    max_fpr: f64,
+) -> Result<Option<f64>, &'static str> {
+    if labels.len() != scores.len() {
+        return Err("labels and scores must have equal lengths");
+    }
+    if scores.iter().any(|score| !score.is_finite()) {
+        return Err("scores must be finite");
+    }
+    if !(max_fpr > 0.0 && max_fpr <= 1.0) {
+        return Err("max_fpr must be in (0, 1]");
+    }
+    let positives = labels.iter().filter(|label| **label).count() as f64;
+    let negatives = labels.len() as f64 - positives;
+    if positives == 0.0 || negatives == 0.0 {
+        return Ok(None);
+    }
+    let mut ranked: Vec<(f64, bool)> = scores.iter().copied().zip(labels.iter().copied()).collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (mut tpr, mut fpr, mut area) = (0.0, 0.0, 0.0);
+    let (mut hits, mut false_hits) = (0.0, 0.0);
+    for tied in ranked.chunk_by(|a, b| a.0 == b.0) {
+        let positive = tied.iter().filter(|(_, label)| *label).count() as f64;
+        hits += positive;
+        false_hits += tied.len() as f64 - positive;
+        let (next_tpr, next_fpr) = (hits / positives, false_hits / negatives);
+        if next_fpr >= max_fpr {
+            // `next_fpr` can equal `fpr` only at 0, which is below `max_fpr`.
+            let at_limit = tpr + (next_tpr - tpr) * (max_fpr - fpr) / (next_fpr - fpr);
+            area += (max_fpr - fpr) * (tpr + at_limit) / 2.0;
+            break;
+        }
+        area += (next_fpr - fpr) * (tpr + next_tpr) / 2.0;
+        (tpr, fpr) = (next_tpr, next_fpr);
+    }
+    Ok(Some(area / max_fpr))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

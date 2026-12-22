@@ -1,6 +1,12 @@
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+# Recording id, class ids, boundaries and one column per class; the floats are
+# native 64-bit values as bytes.
+_Track = tuple[int, list[int], bytes, list[bytes]]
+# Estimates per system, then one row per draw.
+_Bootstrap = tuple[list[float | None], list[list[float | None]]]
+
 class ClassEventF1:
     class_id: int
     n_reference: int
@@ -109,7 +115,7 @@ class PsdsResult:
 class ValidationError(ValueError): ...
 
 def psds(
-    tracks: list[tuple[int, list[int], list[float], list[float]]],
+    tracks: list[_Track],
     references: Iterable[Any],
     recordings: Mapping[int, float],
     *,
@@ -124,7 +130,7 @@ def psds(
 ) -> PsdsResult: ...
 
 def intersection_f1(
-    tracks: list[tuple[int, list[int], list[float], list[float]]],
+    tracks: list[_Track],
     references: Iterable[Any],
     recordings: Mapping[int, float],
     threshold: float,
@@ -135,7 +141,7 @@ def intersection_f1(
 ) -> dict[str, Any]: ...
 
 def best_intersection_f1(
-    tracks: list[tuple[int, list[int], list[float], list[float]]],
+    tracks: list[_Track],
     references: Iterable[Any],
     recordings: Mapping[int, float],
     *,
@@ -149,6 +155,7 @@ def segment_f1(
     predictions: Iterable[Any],
     *,
     segment_length: float = 1.0,
+    time_tolerance: float = 0.0,
     average: str | None = None,
     recordings: Mapping[int, float] | None = None,
 ) -> SegmentResult: ...
@@ -161,11 +168,69 @@ def event_f1(
     offset_collar: float = 0.2,
     offset_ratio: float = 0.2,
     evaluate_offset: bool = True,
+    time_tolerance: float = 0.0,
     average: str | None = None,
     recordings: Mapping[int, float] | None = None,
 ) -> EventF1Result: ...
 def frame_binary(labels: list[bool], scores: list[float], weights: list[float], threshold: float) -> dict: ...
 def brier_score(targets: list[float], probabilities: list[float], weights: list[float]) -> dict: ...
 def merge_psds(results: list[PsdsResult]) -> PsdsResult: ...
-def streaming_create(references: Any, alerts: list[tuple[int, int, int, float, float, float | None]], recordings: dict[int, float], class_ids: list[int], window: float, deadlines: list[float], horizon: float) -> dict: ...
+def streaming_create(references: Any, alerts: list[tuple[int, int, int, float, float, float | None]], recordings: dict[int, float], class_ids: list[int], matching_window: float, deadlines: list[float], horizon: float, time_tolerance: float) -> dict: ...
 def frame_labels(references: Any, recording_id: int, duration: float, class_id: int, boundaries: list[float]) -> list[bool]: ...
+def partial_auroc(labels: list[bool], scores: list[float], max_fpr: float) -> float | None: ...
+def bootstrap_psds(
+    systems: list[list[_Track]],
+    references: Iterable[Any],
+    recordings: Mapping[int, float],
+    groups: list[int],
+    draws: int,
+    seed: int,
+    dtc_threshold: float,
+    gtc_threshold: float,
+    cttc_threshold: float | None,
+    alpha_ct: float,
+    alpha_st: float,
+    max_efpr: float,
+    time_decimals: int,
+    unit: str,
+) -> _Bootstrap: ...
+def bootstrap_event_f1(
+    systems: list[Iterable[Any]],
+    references: Iterable[Any],
+    recordings: Mapping[int, float],
+    groups: list[int],
+    draws: int,
+    seed: int,
+    statistic: str,
+    onset_collar: float,
+    offset_collar: float,
+    offset_ratio: float,
+    evaluate_offset: bool,
+    time_tolerance: float,
+    average: str,
+) -> _Bootstrap: ...
+def bootstrap_segment_f1(
+    systems: list[Iterable[Any]],
+    references: Iterable[Any],
+    recordings: Mapping[int, float],
+    groups: list[int],
+    draws: int,
+    seed: int,
+    statistic: str,
+    segment_length: float,
+    time_tolerance: float,
+    average: str,
+) -> _Bootstrap: ...
+def event_errors(
+    references: Iterable[Any],
+    predictions: Iterable[Any],
+    onset_collar: float,
+    offset_collar: float,
+    offset_ratio: float,
+    evaluate_offset: bool,
+    time_tolerance: float,
+    confusion_iou: float,
+    recordings: Mapping[int, float] | None,
+) -> dict[str, Any]: ...
+def active_runs(scores: bytes, threshold: float) -> list[tuple[int, int]]: ...
+def median_filter(scores: bytes, width: int) -> bytes: ...

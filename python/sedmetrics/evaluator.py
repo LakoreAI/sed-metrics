@@ -139,19 +139,7 @@ def _eval_frame_events(references, predictions, metric, metrics, recordings, sco
     if isinstance(references, Dataset):
         if recordings is not None:
             raise ValueError("recordings are already supplied by the Dataset")
-        resolved = {}
-        for recording, (boundaries, columns) in scores.items():
-            rid = references.recording_id(recording)
-            if rid in resolved:
-                raise ValueError("duplicate recording after name resolution")
-            cols = {}
-            for klass, values in columns.items():
-                cid = references.class_id(klass)
-                if cid in cols:
-                    raise ValueError("duplicate class after name resolution")
-                cols[cid] = values
-            resolved[rid] = (boundaries, cols)
-        return frame.events(references.references, resolved, recordings=references.durations, **options)
+        return frame.events(references.references, references.encode_scores(scores), recordings=references.durations, **options)
     if recordings is None:
         raise ValueError("event-based frame mode requires recordings")
     return frame.events(references, scores, recordings=recordings, **options)

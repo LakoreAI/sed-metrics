@@ -102,11 +102,11 @@ pub enum ValidationError {
         recording_id: u32,
     },
     /// The scored classes and the referenced classes are not the same set.
-    ClassVocabularyMismatch,
-    /// PSDS needs at least one reference event per scored class.
-    ClassWithoutReferences {
-        /// The class without references.
-        class_id: u32,
+    ClassVocabularyMismatch {
+        /// Scored classes without any reference event.
+        without_references: Vec<u32>,
+        /// Referenced classes without a score column.
+        without_scores: Vec<u32>,
     },
     /// `alpha_ct` and `cttc_threshold` disagree about cross-triggers.
     InconsistentPsdsConfig,
@@ -171,7 +171,7 @@ impl fmt::Display for ValidationError {
                 write!(f, "{field} must be finite and nonnegative, got {value}")
             }
             Self::InvalidParameter { field, value } => {
-                write!(f, "{field} must be finite and positive, got {value}")
+                write!(f, "{field} is out of range, got {value}")
             }
             Self::InvalidScoreTrack {
                 recording_id,
@@ -180,13 +180,14 @@ impl fmt::Display for ValidationError {
             Self::DuplicateScoreTrack { recording_id } => {
                 write!(f, "several score tracks for recording {recording_id}")
             }
-            Self::ClassVocabularyMismatch => write!(
+            Self::ClassVocabularyMismatch {
+                without_references,
+                without_scores,
+            } => write!(
                 f,
-                "the scored classes and the reference classes must be the same set"
-            ),
-            Self::ClassWithoutReferences { class_id } => write!(
-                f,
-                "class {class_id} has no reference events, so its recall is undefined"
+                "the scored classes and the reference classes must be the same set \
+                 (scored without references: {without_references:?}, \
+                 referenced without scores: {without_scores:?})"
             ),
             Self::InconsistentPsdsConfig => write!(
                 f,

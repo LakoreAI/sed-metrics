@@ -14,8 +14,9 @@ use crate::validation::ValidationError;
 /// and (when [`CollarConfig::evaluate_offset`] is set) the absolute offset
 /// difference is at most `max(offset_collar, offset_ratio * reference_duration)`.
 ///
-/// Comparisons are exact (`<=`) with no floating-point epsilon, so exact-boundary
-/// behaviour is reproducible and testable.
+/// Comparisons are exact (`<=`) by default. A difference that equals a collar in
+/// decimal can exceed it in binary floating point; a small
+/// [`CollarConfig::time_tolerance`] accepts those pairs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CollarConfig {
     /// Onset tolerance in seconds. Must be finite and nonnegative.
@@ -28,6 +29,9 @@ pub struct CollarConfig {
     /// Whether offset agreement is required. When false, only onsets are
     /// evaluated (a documented onset-only protocol).
     pub evaluate_offset: bool,
+    /// Seconds added to both tolerances to absorb floating-point rounding.
+    /// Must be finite and nonnegative; 0 compares exactly.
+    pub time_tolerance: f64,
 }
 
 impl Default for CollarConfig {
@@ -39,15 +43,22 @@ impl Default for CollarConfig {
             offset_collar: 0.2,
             offset_ratio: 0.2,
             evaluate_offset: true,
+            time_tolerance: 0.0,
         }
     }
 }
 
 impl CollarConfig {
+    /// Largest accepted onset difference.
+    pub fn onset_tolerance(&self) -> f64 {
+        self.onset_collar + self.time_tolerance
+    }
+
     /// Offset tolerance for a reference event of the given duration.
     pub fn offset_tolerance(&self, reference_duration: f64) -> f64 {
         self.offset_collar
             .max(self.offset_ratio * reference_duration)
+            + self.time_tolerance
     }
 
     /// Check that all collar parameters are finite and nonnegative.
@@ -56,6 +67,7 @@ impl CollarConfig {
             ("onset_collar", self.onset_collar),
             ("offset_collar", self.offset_collar),
             ("offset_ratio", self.offset_ratio),
+            ("time_tolerance", self.time_tolerance),
         ] {
             if !value.is_finite() || value < 0.0 {
                 return Err(ValidationError::InvalidCollar { field, value });
@@ -75,7 +87,7 @@ pub fn is_eligible_ignoring_class(
     if reference.recording_id != prediction.recording_id {
         return false;
     }
-    if (prediction.onset - reference.onset).abs() > config.onset_collar {
+    if (prediction.onset - reference.onset).abs() > config.onset_tolerance() {
         return false;
     }
     if config.evaluate_offset {
@@ -134,8 +146,10 @@ pub fn maximum_matching(
                 // `onset - reference.onset` is non-decreasing over sorted
                 // onsets, and eligibility needs it within [-collar, collar].
                 let difference = |prediction: &Event| prediction.onset - reference.onset;
-                let low = predictions.partition_point(|p| difference(p) < -config.onset_collar);
-                let high = predictions.partition_point(|p| difference(p) <= config.onset_collar);
+                let low =
+                    predictions.partition_point(|p| difference(p) < -config.onset_tolerance());
+                let high =
+                    predictions.partition_point(|p| difference(p) <= config.onset_tolerance());
                 (low, high.max(low))
             } else {
                 (0, predictions.len())
@@ -363,6 +377,7 @@ mod tests {
                 offset_collar: 0.2,
                 offset_ratio: 0.2,
                 evaluate_offset: case % 5 != 0,
+                time_tolerance: if case % 7 == 0 { 1e-9 } else { 0.0 },
             };
             assert_eq!(
                 maximum_matching(&references, &predictions, &config),

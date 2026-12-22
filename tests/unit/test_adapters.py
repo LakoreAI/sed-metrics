@@ -270,3 +270,40 @@ def test_dataset_is_read_only() -> None:
     with pytest.raises(TypeError):
         dataset.durations[1] = 5.0  # type: ignore[index]
     assert sm.Dataset is Dataset
+
+
+def test_annotation_limit_is_measured_from_the_nominal_duration(tmp_path: Path) -> None:
+    annotations = tmp_path / "annotations" / "test"
+    annotations.mkdir(parents=True)
+    # Each row is within 1 s of the one before; the last is 2.7 s past the clip.
+    (annotations / "a.txt").write_text(
+        "1.0\t10.9\tsiren\n1.0\t11.8\tsiren\n1.0\t12.7\tsiren\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="annotation looks corrupt"):
+        load_urban_sed(tmp_path, split="test")
+
+
+def test_urban_sed_limit_selects_the_same_clips_from_an_archive(tmp_path: Path) -> None:
+    root = tmp_path / "URBAN-SED_v2.0.0"
+    (root / "annotations" / "test").mkdir(parents=True)
+    archive_path = tmp_path / "urban.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        for name in ("c", "a", "b"):
+            path = root / "annotations" / "test" / f"{name}.txt"
+            path.write_text("1.0\t2.0\tsiren\n", encoding="utf-8")
+            archive.add(path, arcname=f"URBAN-SED_v2.0.0/annotations/test/{name}.txt")
+    for source in (root, archive_path):
+        dataset = load_urban_sed(source, split="test", limit=2)
+        assert dict(dataset.recording_names) == {0: "a", 1: "b"}
+
+
+@pytest.mark.parametrize("field", ["audio_len", "raw_text"])
+def test_load_audioset_strong_names_the_row_of_a_null_field(tmp_path: Path, field: str) -> None:
+    pyarrow = pytest.importorskip("pyarrow")
+    parquet = pytest.importorskip("pyarrow.parquet")
+    row = {"raw_text": [STRONG_LINE], "audio_len": 10.0}
+    parquet.write_table(
+        pyarrow.Table.from_pylist([row, {**row, field: None}]), tmp_path / "batch.parquet"
+    )
+    with pytest.raises(ValueError, match=rf"batch.parquet#1: {field} is null"):
+        load_audioset_strong(tmp_path)

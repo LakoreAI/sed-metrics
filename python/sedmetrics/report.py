@@ -3,18 +3,19 @@
 ``evaluate`` runs the requested metrics over a dataset and a prediction list and
 returns a JSON-serialisable report: dataset identity, metric configurations,
 counts and per-class statistics. ``read_event_table`` reads predictions from a
-tab- or comma-separated file so a run can be evaluated from an artifact.
+tab- or comma-separated file and ``read_score_directory`` reads score tracks, so
+a run can be evaluated from an artifact.
 """
 
 from __future__ import annotations
 
-import csv
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from . import __version__
+from ._tables import read_event_table, read_score_directory
 from .dataset import Dataset
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "evaluate",
     "evaluate_file",
     "read_event_table",
+    "read_score_directory",
     "write_report",
 ]
 
@@ -37,75 +39,9 @@ METRIC_SPECIFICATIONS = {
     "psds": "psds/1",
 }
 
-_TABLE_ALIASES = {
-    "recording": ("recording", "recording_id", "filename", "clip"),
-    "class": ("class", "class_id", "event_label", "label"),
-    "onset": ("onset", "event_onset", "start"),
-    "offset": ("offset", "event_offset", "end"),
-}
-
-
-def _normalise_header(fieldnames: Sequence[str] | None, source: str) -> dict[str, str]:
-    if not fieldnames:
-        raise ValueError(f"{source}: missing header row")
-    header = {name.strip(): name for name in fieldnames if name.strip()}
-    resolved: dict[str, str] = {}
-    for field, aliases in _TABLE_ALIASES.items():
-        matches = [alias for alias in aliases if alias in header]
-        if len(matches) != 1:
-            raise ValueError(
-                f"{source}: expected exactly one column for {field!r} "
-                f"(one of {aliases}), found {matches}"
-            )
-        resolved[field] = header[matches[0]]
-    return resolved
-
-
-def read_event_table(path: str | Path) -> list[tuple[str, str, float, float]]:
-    """Read predictions from a TSV/CSV file.
-
-    The header names the four columns; accepted aliases are
-    ``recording``/``recording_id``/``filename``/``clip``,
-    ``class``/``class_id``/``event_label``/``label``,
-    ``onset``/``event_onset``/``start`` and ``offset``/``event_offset``/``end``.
-    Rows are returned as ``(recording, class, onset, offset)`` with names as
-    strings; :meth:`sedmetrics.Dataset.encode` maps them to ids.
-
-    The delimiter is a tab when the header contains one, otherwise a comma.
-    Empty lines are ignored; a malformed row raises with its line number.
-    """
-    path = Path(path)
-    with path.open(newline="", encoding="utf-8") as handle:
-        first_line = handle.readline()
-        handle.seek(0)
-        delimiter = "\t" if "\t" in first_line else ","
-        reader = csv.DictReader(handle, delimiter=delimiter)
-        columns = _normalise_header(reader.fieldnames, str(path))
-
-        events: list[tuple[str, str, float, float]] = []
-        for line_number, row in enumerate(reader, start=2):
-            if not any((value or "").strip() for value in row.values()):
-                continue
-            recording = (row.get(columns["recording"]) or "").strip()
-            event_class = (row.get(columns["class"]) or "").strip()
-            if not recording or not event_class:
-                raise ValueError(
-                    f"{path}:{line_number}: recording and class must be non-empty"
-                )
-            try:
-                onset = float(row[columns["onset"]])
-                offset = float(row[columns["offset"]])
-            except (TypeError, ValueError) as error:
-                raise ValueError(
-                    f"{path}:{line_number}: non-numeric onset or offset"
-                ) from error
-            events.append((recording, event_class, onset, offset))
-    return events
-
-
 def evaluate(
     dataset: Dataset,
-    predictions: Iterable[Any],
+    predictions: Iterable[Any] | None,
     *,
     scores: Mapping[Any, Any] | None = None,
     metrics: Iterable[str] = EVENT_METRICS,
@@ -121,6 +57,7 @@ def evaluate(
         Loaded reference data.
     predictions:
         Events using recording and class names or ids; unknown names raise.
+        ``None`` when only score-based metrics are requested.
     scores:
         Per-frame score tracks for ``"psds"``, in the form accepted by
         :func:`sedmetrics.psds.psds` (names or ids). Required only for PSDS.
@@ -141,7 +78,10 @@ def evaluate(
     """
     from . import event, segment
 
-    encoded = dataset.encode(predictions)
+    metrics = list(metrics)
+    if predictions is None and set(metrics) & set(EVENT_METRICS):
+        raise ValueError(f"{EVENT_METRICS} require predictions")
+    encoded = None if predictions is None else dataset.encode(predictions)
     report: dict[str, Any] = {
         "sedmetrics_version": __version__,
         "report_schema_version": 1,
@@ -154,7 +94,7 @@ def evaluate(
             "class_names": dict(dataset.class_names),
             "recording_names": dict(dataset.recording_names),
         },
-        "predictions": {"n_events": len(encoded)},
+        "predictions": {"n_events": None if encoded is None else len(encoded)},
         "metrics": {},
     }
 
@@ -187,14 +127,15 @@ def evaluate(
 
 def evaluate_file(
     dataset: Dataset,
-    predictions_path: str | Path,
+    predictions_path: str | Path | None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Read predictions from a TSV/CSV file and evaluate them.
 
     Score-based metrics still need ``scores`` passed explicitly.
     """
-    return evaluate(dataset, read_event_table(predictions_path), **kwargs)
+    predictions = None if predictions_path is None else read_event_table(predictions_path)
+    return evaluate(dataset, predictions, **kwargs)
 
 
 def write_report(report: Mapping[str, Any], path: str | Path) -> Path:

@@ -34,6 +34,7 @@ def f1(
     offset_collar: float = 0.2,
     offset_ratio: float = 0.2,
     evaluate_offset: bool = True,
+    time_tolerance: float = 0.0,
     average: str = "micro",
     recordings: Mapping[int, float] | None = None,
 ) -> EventF1Result:
@@ -57,6 +58,10 @@ def f1(
         Offset tolerance as a fraction of the reference duration (default 0.2).
     evaluate_offset:
         Set to ``False`` for a documented onset-only protocol.
+    time_tolerance:
+        Seconds added to both tolerances to absorb floating-point rounding, for
+        example ``1e-9``. The default 0 compares exactly, so a difference of
+        nominally 0.2 s can fall on either side of a 0.2 s collar.
     average:
         ``"micro"`` (pool counts over classes, default) or ``"macro"`` (mean
         over the classes where the ratio is defined).
@@ -88,6 +93,7 @@ def f1(
         offset_collar=offset_collar,
         offset_ratio=offset_ratio,
         evaluate_offset=evaluate_offset,
+        time_tolerance=time_tolerance,
         average=average,
         recordings=None if recordings is None else dict(recordings),
     )
