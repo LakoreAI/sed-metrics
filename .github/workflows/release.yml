@@ -2,11 +2,11 @@ name: Release builds
 
 # Builds the files for PyPI and tests each wheel on its own platform. Nothing is
 # published from here: download the artifacts and upload them by hand.
+# Tags do not build again: they point at a commit a release branch has built.
 
 on:
   push:
     branches: ["release/**"]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
