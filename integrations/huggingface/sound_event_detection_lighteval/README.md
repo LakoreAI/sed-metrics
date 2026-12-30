@@ -39,7 +39,7 @@ dependencies, so pin them:
 
 ```bash
 pip install "lighteval==0.13.0" "huggingface_hub<1.0" "xxhash<3.6" "sedmetrics>=0.3.1"
-hf download <namespace>/sound_event_detection_lighteval sound_event_detection_task.py \
+hf download LakoreAI/sound_event_detection_lighteval sound_event_detection_task.py \
     --type space --local-dir .
 export SED_DATASET=<your dataset repository or directory>
 lighteval accelerate "model_name=<model>" "sound_event_detection|0" \

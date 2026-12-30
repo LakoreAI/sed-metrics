@@ -26,14 +26,13 @@ and when. The values are computed by
 
 ## How to use
 
-Install `evaluate==0.4.6` and `sedmetrics>=0.3.1`. Replace `<namespace>` with the owner
-of this Space. Every input holds one item per recording, in the same order.
+Install `evaluate==0.4.6` and `sedmetrics>=0.3.1`. Every input holds one item per recording, in the same order.
 Times are in seconds.
 
 ```python
 import evaluate
 
-metric = evaluate.load("<namespace>/sound_event_detection")
+metric = evaluate.load("LakoreAI/sound_event_detection")
 references = [[{"onset": 1.0, "offset": 3.0, "label": "dog"}]]
 predictions = [[{"onset": 1.1, "offset": 3.0, "label": "dog"}]]
 results = metric.compute(predictions=predictions, references=references, durations=[10.0])
@@ -44,7 +43,7 @@ PSDS needs scores, with `boundaries` covering each recording from 0 to its
 duration:
 
 ```python
-metric = evaluate.load("<namespace>/sound_event_detection", "scores")
+metric = evaluate.load("LakoreAI/sound_event_detection", "scores")
 predictions = [{
     "boundaries": [0.0, 1.0, 3.0, 10.0],
     "labels": ["dog"],
