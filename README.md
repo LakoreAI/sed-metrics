@@ -106,7 +106,7 @@ or detect sounds.
 
 ```toml
 [dependencies]
-sedmetrics = "0.3.0"
+sedmetrics = "0.3.1"
 ```
 
 The crate has typed events, configurations, results and validation errors. It

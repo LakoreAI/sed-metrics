@@ -110,7 +110,7 @@ Rust crate, both named `sedmetrics`. Choose your language.
 
     ```toml
     [dependencies]
-    sedmetrics = "0.3.0"
+    sedmetrics = "0.3.1"
     ```
 
     The crate has no third-party dependencies, does no file input or output and
