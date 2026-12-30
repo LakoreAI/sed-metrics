@@ -115,7 +115,7 @@ impl Counts {
             CountRatio::F1 => (2 * self.correct, self.predicted + self.reference),
             CountRatio::ErrorRate => (errors, self.reference),
         };
-        (denominator > 0).then(|| numerator as f64 / denominator as f64)
+        (denominator > 0).then_some(numerator as f64 / denominator as f64)
     }
 }
 
