@@ -112,6 +112,42 @@ class Dataset:
         object.__setattr__(self, "_ambiguous_class_names", ambiguous)
         object.__setattr__(self, "_recording_ids", MappingProxyType(recording_ids))
 
+    @classmethod
+    def from_recordings(
+        cls,
+        events: Sequence[Iterable[Mapping[str, Any]]],
+        durations: Sequence[float],
+        *,
+        labels: Iterable[str] = (),
+        name: str = "recordings",
+        source: str = "memory",
+    ) -> "Dataset":
+        """Build a dataset from one list of events per recording.
+
+        Each event is ``{"onset": seconds, "offset": seconds, "label": str}``.
+        Recording ids, and recording names, follow the order of the input. The
+        vocabulary is every label of ``events`` and of ``labels`` (for labels
+        that only a system predicts), sorted by name.
+        """
+        if len(events) != len(durations):
+            raise ValueError("events and durations must hold one item per recording")
+        events = [list(recording) for recording in events]
+        used = {event["label"] for recording in events for event in recording}
+        vocabulary = sorted(used.union(labels))
+        class_ids = {label: index for index, label in enumerate(vocabulary)}
+        return cls(
+            name=name,
+            source=source,
+            references=tuple(
+                (index, class_ids[event["label"]], float(event["onset"]), float(event["offset"]))
+                for index, recording in enumerate(events)
+                for event in recording
+            ),
+            durations=dict(enumerate(durations)),
+            class_names=dict(enumerate(vocabulary)),
+            recording_names={index: str(index) for index in range(len(durations))},
+        )
+
     @property
     def n_recordings(self) -> int:
         """Number of recordings, including those without events."""

@@ -534,6 +534,15 @@ fn extract_recordings(recordings: Option<HashMap<u32, f64>>) -> Option<Vec<Recor
     })
 }
 
+/// Apply the core input checks, for metrics that are assembled in Python.
+#[pyfunction]
+fn validate_events(references: &Bound<'_, PyAny>, recordings: HashMap<u32, f64>) -> PyResult<()> {
+    let references = extract_events(references, "references")?;
+    let recordings = extract_recordings(Some(recordings)).unwrap_or_default();
+    sedmetrics::validation::validate_recordings(&recordings).map_err(to_py_err)?;
+    sedmetrics::validation::validate_events(&references, Some(&recordings)).map_err(to_py_err)
+}
+
 fn convert_segment_class(class: ClassSegmentMetrics) -> ClassSegmentMetricsPy {
     ClassSegmentMetricsPy {
         class_id: class.class_id,
@@ -1119,6 +1128,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(bootstrap_event_f1, module)?)?;
     module.add_function(wrap_pyfunction!(bootstrap_segment_f1, module)?)?;
     module.add_function(wrap_pyfunction!(event_errors, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_events, module)?)?;
     module.add_function(wrap_pyfunction!(active_runs, module)?)?;
     module.add_function(wrap_pyfunction!(median_filter, module)?)?;
     Ok(())

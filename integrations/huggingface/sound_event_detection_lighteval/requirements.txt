@@ -1,0 +1,4 @@
+lighteval==0.13.0
+huggingface_hub<1.0
+xxhash<3.6
+sedmetrics==0.3.1

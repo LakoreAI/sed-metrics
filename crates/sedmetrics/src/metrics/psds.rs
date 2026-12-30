@@ -1188,11 +1188,11 @@ pub struct ClassIntersectionF1 {
     pub n_false_positive: u64,
     /// References that do not satisfy GTC.
     pub n_false_negative: u64,
-    /// `TP / (TP + FP)`, `None` without detections.
+    /// `TP / (TP + FP)`, 0 without detections, as in `sed_scores_eval`.
     pub precision: Option<f64>,
-    /// `TP / n_reference`, `None` without references.
+    /// `TP / n_reference`, 0 without references.
     pub recall: Option<f64>,
-    /// Harmonic mean of precision and recall.
+    /// Harmonic mean of precision and recall, 0 when both are 0.
     pub f1: Option<f64>,
 }
 

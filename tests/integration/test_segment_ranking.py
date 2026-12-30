@@ -26,3 +26,22 @@ def test_segment_ranking_requires_matching_vocabulary() -> None:
             {0: ([0.0, 1.0], {0: [0.0]})},
             recordings={0: 1.0},
         )
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        (0, 0, 2.5, 0.5),
+        (0, 0, float("nan"), 3.0),
+        (0, 0, -5.0, 0.5),
+        (0, 0, 2.0, 99.0),
+    ],
+    ids=["offset-before-onset", "nan-onset", "negative-onset", "past-duration"],
+)
+def test_segment_ranking_rejects_malformed_events(event) -> None:
+    with pytest.raises(sm.ValidationError):
+        sm.segment.ap_auroc(
+            [(0, 0, 1.0, 2.0), event],
+            {0: ([0.0, 1.0, 2.0, 3.0], {0: [0.1, 0.9, 0.2]})},
+            recordings={0: 3.0},
+        )

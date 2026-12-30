@@ -8,7 +8,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Protocol, Union
 
-from ._native import ClassSegmentMetrics, SegmentResult, frame_binary, partial_auroc, segment_f1 as _segment_f1
+from ._native import (
+    ClassSegmentMetrics,
+    SegmentResult,
+    frame_binary,
+    partial_auroc,
+    segment_f1 as _segment_f1,
+    validate_events,
+)
 from .dataset import _unpack
 
 __all__ = ["ClassSegmentMetrics", "SegmentResult", "ap_auroc", "f1"]
@@ -153,6 +160,7 @@ def ap_auroc(
     refs = [_unpack(event, index) for index, event in enumerate(references)]
     if any(recording not in recordings for recording, _, _, _ in refs):
         raise ValueError("reference contains an unknown recording")
+    validate_events(refs, dict(recordings))
 
     grouped: dict[tuple[Any, Any], list[tuple[Any, Any, float, float]]] = {}
     for ref in refs:

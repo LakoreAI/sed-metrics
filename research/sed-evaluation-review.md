@@ -1,6 +1,6 @@
 # Sound event detection evaluation: research review
 
-Review date: 2026-11-27. Scope: polyphonic temporal SED, with emphasis on
+Review date: 2026-11-27 (project status column updated 2026-12-30). Scope: polyphonic temporal SED, with emphasis on
 established protocols, their blind spots, and evaluation of actual alerts.
 This is a focused literature review, not an exhaustive novelty search.
 
@@ -8,13 +8,13 @@ This is a focused literature review, not an exhaustive novelty search.
 
 | Family | Unit and benefit | Main limitation | Project status |
 | --- | --- | --- | --- |
-| Frame classification | Activity on explicit score intervals; useful for fine temporal activity and ranking | Depends on grid, label mapping, weighting and class prevalence; does not score connected events | Not implemented |
+| Frame classification | Activity on explicit score intervals; useful for fine temporal activity and ranking | Depends on grid, label mapping, weighting and class prevalence; does not score connected events | Implemented; selected scikit-learn parity |
 | Segment F1 and S/D/I error rate | Class activity within fixed segments, with segment-wise substitutions | Resolution and origin affect results; long events contribute to many segments, and fragmentation is obscured | Implemented; selected `sed_eval` parity |
 | Collar event F1 | One-to-one event counts with tolerated onset/offset errors | Sensitivity depends on event duration and annotation convention; fragmentation can be penalized heavily | Implemented; selected `sed_eval` parity |
 | Intersection and PSDS | Overlap criteria and effective false-positive-rate curves over operating points | Depends on DTC/GTC/CTTC, class support, exposure and post-processing; does not measure actual decision time | Score-based PSDS implemented; selected `sed_scores_eval` parity |
-| piPSDS | Envelope over thresholds and post-processing configurations | An envelope can combine different configurations and is not one deployable system | Not implemented |
-| Early/online evaluation | Alert availability, delay and false-alert exposure | Requires trustworthy clock metadata, a matching and censoring protocol, and real alert logs | Provisional protocol only |
-| Soft labels and calibration | Agreement with uncertainty or probabilistic references | Depends on annotation generation, calibration target, and weighting; is not interchangeable with event detection | Not implemented |
+| piPSDS | Envelope over thresholds and post-processing configurations | An envelope can combine different configurations and is not one deployable system | Implemented over explicitly supplied score sets |
+| Early/online evaluation | Alert availability, delay and false-alert exposure | Requires trustworthy clock metadata, a matching and censoring protocol, and real alert logs | Experimental; not validated on real detector traces |
+| Soft labels and calibration | Agreement with uncertainty or probabilistic references | Depends on annotation generation, calibration target, and weighting; is not interchangeable with event detection | Brier score implemented; other calibration measures are not |
 
 Mesaros et al. define segment and event measures and emphasize that metric
 choice depends on the application ([2016 paper](https://doi.org/10.3390/app6060162)).
@@ -26,8 +26,9 @@ define PSDS, DTC, GTC and cross-triggers ([2020 paper](https://arxiv.org/abs/191
 
 Ebbers et al. show that a sampled threshold sweep may underestimate PSDS and
 describe an efficient change-point algorithm for evaluating all thresholds
-([2022 paper](https://arxiv.org/abs/2201.13148)). SEDMetrics currently enumerates
-distinct finite scores directly; it is not the paper's incremental algorithm.
+([2022 paper](https://arxiv.org/abs/2201.13148)). At the review date
+SEDMetrics enumerated distinct finite scores directly. It now updates the counts
+incrementally over those scores, with its own sweep.
 This is exact over those inputs and the implemented comparison semantics, not
 evidence of complete compatibility or speed. Compare intermediate statistics
 against an exhaustive independent oracle before optimization.
@@ -66,6 +67,8 @@ such as Brier score are a possible additional view only for explicitly defined
 probability targets, not a replacement for the challenge protocol.
 
 ## Priorities for SEDMetrics
+
+As set at the review date; see the table above for what is implemented now.
 
 1. Specify and implement binary frame precision/recall/F1 with explicit class
    vocabulary, frame-to-reference alignment, frame versus duration weighting,
